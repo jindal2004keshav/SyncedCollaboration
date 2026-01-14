@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef } from "react";
-import { useSocket } from "../context/socket";
+import { useSocket } from "../context/SocketProvider";
+import { useLocation } from "react-router-dom";
 
 const SyncedWindow1 = () => {
+    const location = useLocation();
     const {socket} = useSocket();
     
     const [text1, setText1] = useState("");
@@ -79,12 +81,12 @@ const SyncedWindow1 = () => {
                  socket.off('syncData', handleSyncData);
              }
         };
-    }, [socket]); 
+    }, [socket]);
 
     const sendUpdate = (type, value) => {
         console.log("sendUpdate: ", type, value);
         if (socket) {
-            socket.emit("message", { type, value });
+            socket.emit("message", { type, value, componentName: location.pathname });
         }
     };
 
@@ -137,7 +139,7 @@ const SyncedWindow1 = () => {
             <p>{text1}</p>
             <input type="text" placeholder="Enter text 2" value={text2} onChange={handleText2Change}/>
             <p>{text2}</p>
-            <input type="text" placeholder="Enter text 3" value={text3} onChange={handleText3Change}/>
+            <textarea placeholder="Enter text 3" value={text3} onChange={handleText3Change}/>
             <p>{text3}</p>
 
             <input

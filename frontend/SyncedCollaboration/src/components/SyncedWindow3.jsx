@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef } from "react";
-import { useSocket } from "../context/socket";
+import { useSocket } from "../context/SocketProvider";
+import { useLocation } from "react-router-dom";
 
 const SyncedWindow3 = () => {
+    const location = useLocation();
     const {socket} = useSocket();
     
     const [text1, setText1] = useState("");
@@ -24,8 +26,7 @@ const SyncedWindow3 = () => {
         if (!socket) return;
 
         socket.emit("routeChanged", {
-        path: location.pathname,
-        time: Date.now(),
+        path: location.pathname
         });
     }, [location.pathname, socket]);
 
@@ -39,7 +40,8 @@ const SyncedWindow3 = () => {
                 text1 : latestRef.current.text1,
                 text2 : latestRef.current.text2,
                 text3 : latestRef.current.text3,
-                image : latestRef.current.image
+                image : latestRef.current.image,
+                componentName: location.pathname
             }
             socket.emit("syncData", syncData);
         }
@@ -62,7 +64,7 @@ const SyncedWindow3 = () => {
 
         const handleSyncData = (data) => {
             console.log("sync data received from server: ", data)
-            if (data.text1 !== undefined || data.text2 !== undefined || data.text3 !== undefined || data.image !== undefined) {
+            if (data.text1 !== undefined || data.text2 !== undefined || data.text3 !== undefined || data.image !== undefined && data.componentName === location.pathname) {
                 setText1(data.text1 || "");
                 setText2(data.text2 || "");
                 setText3(data.text3 || "");
@@ -84,20 +86,20 @@ const SyncedWindow3 = () => {
     const sendUpdate = (type, value) => {
         console.log("sendUpdate: ", type, value);
         if (socket) {
-            socket.emit("message", { type, value });
+            socket.emit("message", { type, value, componentName: location.pathname });
         }
     };
 
     const handleText1Change = (e) => {
         const val = e.target.value;
         setText1(val);
-        if(isConnected) sendUpdate('text1', val);
+        if(socket != null) sendUpdate('text1', val);
     };
 
     const handleText2Change = (e) => {
         const val = e.target.value;
         setText2(val);
-        if(isConnected) sendUpdate('text2', val);
+        if(socket != null) sendUpdate('text2', val);
     };
 
     const handleText3Change = (e) => {
@@ -114,7 +116,7 @@ const SyncedWindow3 = () => {
         reader.onload = () => {
             const base64Image = reader.result;
             setImage(base64Image);
-            if(isConnected) sendUpdate("image", base64Image);
+            if(socket != null) sendUpdate("image", base64Image);
         };
 
         reader.readAsDataURL(file);
@@ -123,7 +125,7 @@ const SyncedWindow3 = () => {
     const handleRemoveImage = (e) => {
         e.preventDefault();
         setImage(null);
-        if(isConnected) sendUpdate("image", null);
+        if(socket != null) sendUpdate("image", null);
         if(fileRef.current) {
             fileRef.current.value = "";
         }
@@ -137,7 +139,7 @@ const SyncedWindow3 = () => {
             <p>{text1}</p>
             <input type="text" placeholder="Enter text 2" value={text2} onChange={handleText2Change}/>
             <p>{text2}</p>
-            <input type="text" placeholder="Enter text 3" value={text3} onChange={handleText3Change}/>
+            <textarea placeholder="Enter text 3" value={text3} onChange={handleText3Change}/>
             <p>{text3}</p>
 
             <input

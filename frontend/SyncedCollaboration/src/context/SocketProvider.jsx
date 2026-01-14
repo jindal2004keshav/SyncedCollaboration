@@ -1,5 +1,6 @@
 import {createContext, useContext, useEffect, useState} from "react";
 import {io} from "socket.io-client";
+import { useAuth } from "./AuthProvider";
 
 const SocketContext = createContext(null);
 
@@ -7,8 +8,11 @@ export const useSocket = () => useContext(SocketContext);
 
 export const SocketProvider = ({children}) => {
   const [socket, setSocket] = useState(null);
-
+  const {auth} = useAuth();
   useEffect(() => {
+
+    if(!auth.user) return;
+
     const s = io("http://localhost:8080", {
     });
 
@@ -16,7 +20,6 @@ export const SocketProvider = ({children}) => {
 
     s.on("connect", () => {
       setSocket(s);
-      // s.emit("requireData", {});
     })
 
     s.on("disconnect", () => {
@@ -26,7 +29,7 @@ export const SocketProvider = ({children}) => {
     return () => {
       s.disconnect();
     }
-  }, []);
+  }, [auth.user]);
 
   return (
     <SocketContext.Provider value={{socket}}> 

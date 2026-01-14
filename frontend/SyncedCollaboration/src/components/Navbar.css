@@ -3,22 +3,14 @@
   justify-content: center;
   gap: 2rem;
   align-items: center;
-  background-color: #242424;
   padding: 1rem 2rem;
-  border-bottom: 1px solid #333;
 }
 
 .navbar a {
-  color: rgba(255, 255, 255, 0.87);
   text-decoration: none;
   font-size: 1rem;
   font-weight: 500;
   padding: 0.5rem 1rem;
   border-radius: 4px;
   transition: all 0.3s ease;
-}
-
-.navbar a:hover {
-  background-color: #1a1a1a;
-  color: #646cff;
 }

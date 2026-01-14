@@ -1,12 +1,13 @@
 import { useState, useEffect, useRef } from "react";
-import { useSocket } from "../context/socket";
+import { useSocket } from "../context/SocketProvider";
 import { useLocation } from "react-router-dom";
 
 const SyncedWindow2 = () => {
+    const location = useLocation();
     const {socket} = useSocket();
     
     const [text1, setText1] = useState("");
-    const [text2, setText2] = useState("");
+    const [text2, setText2] = useState("");     
     const [text3, setText3] = useState("");
     const [image, setImage] = useState(null);
 
@@ -26,7 +27,6 @@ const SyncedWindow2 = () => {
 
         socket.emit("routeChanged", {
         path: location.pathname,
-        time: Date.now(),
         });
     }, [location.pathname, socket]);
 
@@ -40,7 +40,8 @@ const SyncedWindow2 = () => {
                 text1 : latestRef.current.text1,
                 text2 : latestRef.current.text2,
                 text3 : latestRef.current.text3,
-                image : latestRef.current.image
+                image : latestRef.current.image,
+                componentName: location.pathname,
             }
             socket.emit("syncData", syncData);
         }
@@ -63,7 +64,7 @@ const SyncedWindow2 = () => {
 
         const handleSyncData = (data) => {
             console.log("sync data received from server: ", data)
-            if (data.text1 !== undefined || data.text2 !== undefined || data.text3 !== undefined || data.image !== undefined) {
+            if (data.text1 !== undefined || data.text2 !== undefined || data.text3 !== undefined || data.image !== undefined && data.componentName === location.pathname) {
                 setText1(data.text1 || "");
                 setText2(data.text2 || "");
                 setText3(data.text3 || "");
@@ -85,7 +86,7 @@ const SyncedWindow2 = () => {
     const sendUpdate = (type, value) => {
         console.log("sendUpdate: ", type, value);
         if (socket) {
-            socket.emit("message", { type, value });
+            socket.emit("message", { type, value, componentName: location.pathname });
         }
     };
 
@@ -138,7 +139,7 @@ const SyncedWindow2 = () => {
             <p>{text1}</p>
             <input type="text" placeholder="Enter text 2" value={text2} onChange={handleText2Change}/>
             <p>{text2}</p>
-            <input type="text" placeholder="Enter text 3" value={text3} onChange={handleText3Change}/>
+            <textarea placeholder="Enter text 3" value={text3} onChange={handleText3Change}/>
             <p>{text3}</p>
 
             <input
