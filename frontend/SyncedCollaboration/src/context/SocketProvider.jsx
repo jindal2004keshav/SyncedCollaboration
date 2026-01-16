@@ -20,6 +20,7 @@ export const SocketProvider = ({children}) => {
 
     s.on("connect", () => {
       setSocket(s);
+
     })
 
     s.on("disconnect", () => {

@@ -10,7 +10,7 @@ const authenticator = (req, res, next) => {
     }
     
     const verifiedToken = getUser(token);
-    // console.log(verifiedToken)
+    // console.log("verifiedToken._id: ", verifiedToken._id, "verifiedToken.email: ", verifiedToken.email);
     if(!verifiedToken) {
         return next(new HttpError("Invalid token", 401));
     }

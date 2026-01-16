@@ -6,6 +6,7 @@ const TOKEN_EXPIRATION = process.env.TOKEN_EXPIRATION;
 
 const setUser = (user) => {
     if(!user || !user._id || !user.email) {
+        // console.log("user: ", user._id, user.email);
         throw new HttpError("Invalid user object passed to setUser()", 500);
     }
 

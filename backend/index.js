@@ -3,14 +3,16 @@ const dotenv = require("dotenv");
 dotenv.config();
 const http = require("http");
 const {Server} = require("socket.io");
-const userRoutes = require("./routes/userRoutes");
-const cors = require("cors");
 const cookieParser = require("cookie-parser");
-const app = express();
 const connectMongoDB = require("./utils/connection");
 const HttpError = require("./models/httpError");
+const userRoutes = require("./routes/userRoutes");
+const windowRoutes = require("./routes/windowRoutes");
+const { handleUpdate } = require("./controllers/windowController");
 
+const app = express();
 
+const cors = require("cors");
 app.use(cors({
     origin: process.env.FRONTEND_URL || "http://localhost:5173",
     credentials: true
@@ -21,6 +23,7 @@ app.use(express.json());
 app.use(cookieParser());
 
 app.use("/api/v1/users", userRoutes);
+app.use("/api/v1/windows", windowRoutes);
 
 app.use((req, res, next) => {
     return next(new HttpError("Could not find this   route", 404));
@@ -36,9 +39,6 @@ app.use((error, req, res, next) => {
     res.json({ message: error.message || "An unknown error occurred!" });
 });
 
-// connectMongoDB(process.env.MONGODB_URI);
-// app.listen(process.env.SERVER_PORT || 8081, () => console.log("Server started on port 8081"));
-
 const server = http.createServer(app);
 
 const io = new Server(server, {
@@ -51,34 +51,66 @@ const io = new Server(server, {
 
 const clientToRoom = new Map();
 const roomToClients = new Map();
-const dataRequesters = new Set();
+const windowLocks = new Map(); // windowId -> Promise
+
+function enqueueWindowUpdate(windowId, taskFn) {
+  const last = windowLocks.get(windowId) || Promise.resolve();
+
+  const next = last
+    .then(() => taskFn())
+    .catch((err) => {
+      console.log("Window update error:", err);
+    })
+    .finally(() => {
+      // cleanup if this is the last known promise
+      if (windowLocks.get(windowId) === next) {
+        windowLocks.delete(windowId);
+      }
+    });
+
+  windowLocks.set(windowId, next);
+  return next;
+}
+
+// const dataRequesters = new Set();
 
 io.on('connection', (socket) => {
     console.log("A user connected");
 
     socket.on("disconnect", () => {
         console.log("User disconnected");
-        dataRequesters.delete(socket.id);
+        // dataRequesters.delete(socket.id);
     })
 
-    socket.on("message", (data) => {
+    socket.on("message", (data, ack) => {
         console.log("Message received: ", data);
-        if(!data.isSyncData && data.componentName === clientToRoom.get(socket.id)) {
-            socket.to(data.componentName).emit("message", data);
-        }
-    })
-
-    socket.on("syncData", (data) => {
-        console.log("Sync data received, forwarding to requesting clients: ", data);
-        dataRequesters.forEach((requesterId) => {
-            if(requesterId.socketId !== socket.id && data.componentName === requesterId.componentName) {
-                io.to(requesterId.socketId).emit("syncData", data);
-                dataRequesters.delete(requesterId);
+        const windowId = data.componentName;
+        const currentRoom = clientToRoom.get(socket.id);
+        
+        // Normalize comparison: extract windowId from path if it's a full path
+        const normalizedRoom = currentRoom ? currentRoom.split("/").pop() : null;
+        const normalizedWindowId = windowId ? windowId.split("/").pop() : null;
+        
+        console.log("Comparing windowId:", normalizedWindowId, "with room:", normalizedRoom);
+        
+        // Allow if windowId matches the room, or if no room is set yet (first message)
+        if(normalizedWindowId === normalizedRoom || !currentRoom) {
+            enqueueWindowUpdate(windowId, async () => {
+                const result = await handleUpdate(data, io, windowId);
+                if (ack && typeof ack === 'function') {
+                    ack(result);
+                }
+            });
+        } else {
+            console.log("WindowId mismatch - windowId:", normalizedWindowId, "room:", normalizedRoom);
+            // Still send error ACK if provided
+            if (ack && typeof ack === 'function') {
+                ack({
+                    success: false,
+                    error: "Window ID does not match current room"
+                });
             }
-        });
-        dataRequesters.forEach((requesterId) => {
-            console.log("requesterId: ", requesterId, " with component name: ", requesterId.componentName);
-        });
+        }
     })
 
     socket.on("routeChanged", (componentName) => {
@@ -97,11 +129,11 @@ io.on('connection', (socket) => {
         }
         if(roomToClients.has(componentName.path)) {
             roomToClients.get(componentName.path).add(socket.id);
-            dataRequesters.add({socketId: socket.id, componentName: componentName.path});
+            // dataRequesters.add({socketId: socket.id, componentName: componentName.path});
         } else {
             roomToClients.set(componentName.path, new Set([socket.id]));
         }
-        socket.to(componentName.path).emit("message", {isSyncData: true});
+        // socket.to(componentName.path).emit("message", {isSyncData: true});
     })
 });
 

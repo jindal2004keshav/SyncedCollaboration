@@ -142,6 +142,7 @@ const handleGetCurrentUser = async (req, res, next) => {
 };
 
 const handleTest = (req, res, next) => {
+    console.log(req.user._id, req.user.email);
     res.status(200).json({
         success: true,
         message: "Test successful",
