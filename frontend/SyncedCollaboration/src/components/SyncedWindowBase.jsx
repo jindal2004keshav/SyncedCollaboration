@@ -4,6 +4,8 @@ import { useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthProvider";
 import {api} from "../api/axios";
 import useDebouncedCallback from "../hooks/useDebouncedCallback";
+import Accordion from "./Accordion";
+import "./SyncedWindowBase.css";
 
 const SyncedWindowBase = ({ title }) => {
   const location = useLocation();
@@ -15,7 +17,17 @@ const SyncedWindowBase = ({ title }) => {
   const [text3, setText3] = useState("");
   const [image, setImage] = useState(null);
   const [baseVersion, setBaseVersion] = useState(0);
-  // const [versionHistory, setVersionHistory] = useState([]);
+  const [versionHistory, setVersionHistory] = useState([]);
+  const [versionHistoryPage, setVersionHistoryPage] = useState(1);
+  const [versionHistoryLimit] = useState(10); // Can be made configurable
+  const [versionHistoryPagination, setVersionHistoryPagination] = useState({
+    currentPage: 1,
+    totalPages: 1,
+    totalVersions: 0,
+    limit: 10,
+    hasNextPage: false,
+    hasPrevPage: false
+  });
 
   const fileRef = useRef(null);
   
@@ -60,19 +72,39 @@ const SyncedWindowBase = ({ title }) => {
     }
   }, [location.pathname]);
 
-  // const fetchWindowVersionHistory = useCallback(async () => {
-  //   try{
-  //     const windowId = location.pathname.split("/").pop();
-  //     const res = await api.get(`/api/v1/windows/${windowId}/versionHistory`);
-  //     console.log("windowVersionHistory: ", res.data);
-  //     if (res.data.success) {
-  //       const versionHistory = res.data.data.versionHistory;
-  //       setVersionHistory(versionHistory);
-  //     }
-  //   } catch (error) {
-  //     console.error("Error fetching window version history:", res.data.error);
-  //   }
-  // }, [location.pathname]);
+  const fetchWindowVersionHistory = useCallback(async (page = versionHistoryPage, limit = versionHistoryLimit) => {
+    try {
+      const windowId = location.pathname.split("/").pop();
+      const res = await api.get(`/api/v1/windows/${windowId}/versionHistory`, {
+        params: {
+          page: page,
+          limit: limit
+        }
+      });
+      console.log("windowVersionHistory: ", res.data);
+      if (res.data.success) {
+        // Backend returns: { success: true, data: { versions: [...], pagination: {...} } }
+        const versions = res.data.data.versions || [];
+        const pagination = res.data.data.pagination || {};
+        
+        setVersionHistory(versions);
+        console.log("versionHistory: ", versions);
+        setVersionHistoryPagination({
+          currentPage: pagination.currentPage || page,
+          totalPages: pagination.totalPages || 1,
+          totalVersions: pagination.totalVersions || 0,
+          limit: pagination.limit || limit,
+          hasNextPage: pagination.hasNextPage || false,
+          hasPrevPage: pagination.hasPrevPage || false
+        });
+        if (pagination.currentPage && pagination.currentPage !== versionHistoryPage) {
+          setVersionHistoryPage(pagination.currentPage);
+        }
+      }
+    } catch (error) {
+      console.error("Error fetching window version history:", error.response?.data?.message || error.message);
+    }
+  }, [location.pathname, versionHistoryLimit]);
 
   // Handle routeChanged event from server
   useEffect(() => {
@@ -83,7 +115,12 @@ const SyncedWindowBase = ({ title }) => {
     });
 
     fetchLatestWindowData();
+    fetchWindowVersionHistory();
   }, [location.pathname, socket]);
+
+  useEffect(() => {
+    fetchWindowVersionHistory(versionHistoryPage, versionHistoryLimit);
+  }, [versionHistoryPage, versionHistoryLimit, fetchWindowVersionHistory]);
 
   // Handle windowUpdated broadcast from server
   useEffect(() => {
@@ -121,16 +158,27 @@ const SyncedWindowBase = ({ title }) => {
   }, [socket, location.pathname, baseVersion, fetchLatestWindowData]);
 
   // Send update to server and handle ACK from server
-  const sendUpdate = async (type, value) => {
-    console.log("sendUpdate: ", type, value, "baseVersion:", baseVersion);
+  const sendUpdate = async (overrideData = {}) => {
+    console.log("sendUpdate: baseVersion:", baseVersion);
     if (!socket) return;
+    
+    // Use override values if provided, otherwise use current state
+    const updateData = {
+      text1: overrideData.text1 !== undefined ? overrideData.text1 : text1,
+      text2: overrideData.text2 !== undefined ? overrideData.text2 : text2,
+      text3: overrideData.text3 !== undefined ? overrideData.text3 : text3,
+      image: overrideData.image !== undefined ? overrideData.image : image,
+    };
+    
     // Store pending update
-    pendingUpdateRef.current = { type, value };
+    pendingUpdateRef.current = updateData;
    
     // Send update with current baseVersion
     socket.emit("message", {
-      type,
-      value,
+      text1: updateData.text1,
+      text2: updateData.text2,
+      text3: updateData.text3,
+      image: updateData.image,
       componentName: location.pathname.split("/").pop(),
       _id: auth?.user?._id,
       baseVersion: baseVersion,
@@ -138,7 +186,6 @@ const SyncedWindowBase = ({ title }) => {
       console.log("ACK received: ", ack);
       
       if (ack && ack.success) {
-        // Success: Make temp UI change permanent
         // Update version to the new version from ACK
         if (ack.version !== undefined) {
           setBaseVersion(ack.version);
@@ -196,43 +243,94 @@ const SyncedWindowBase = ({ title }) => {
   const handleText1Change = (e) => {
     const val = e.target.value;
     setText1(val);
-    if (socket != null) debouncedSendUpdate("text1", val);
+    if (socket != null) debouncedSendUpdate();
   };
 
   const handleText2Change = (e) => {
     const val = e.target.value;
     setText2(val);
-    if (socket != null) debouncedSendUpdate("text2", val);
+    if (socket != null) debouncedSendUpdate();
   };
 
   const handleText3Change = (e) => {
     const val = e.target.value;
     setText3(val);
-    if (socket != null) debouncedSendUpdate("text3", val);
+    if (socket != null) debouncedSendUpdate();
   };
 
-  const handleImageChange = (e) => {
+  const handleImageChange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const base64Image = reader.result;
-      setImage(base64Image);
-      if (socket != null) sendUpdate("image", base64Image);
-    };
-
-    reader.readAsDataURL(file);
+    try {
+      const formData = new FormData();
+      formData.append('image', file);
+      // Upload to Cloudinary via backend
+      const uploadRes = await api.post('/api/v1/windows/upload-image', formData, {
+        headers: {
+          'Content-Type': 'multipart/form-data'
+        }
+      });
+      if (uploadRes.data.success) {
+        const imageUrl = uploadRes.data.data.imageUrl;
+        setImage(imageUrl);
+        // Pass the new image URL directly to sendUpdate since state update is async
+        if (socket != null) sendUpdate({ image: imageUrl });
+      } else {
+        console.error("Failed to upload image:", uploadRes.data.message);
+      }
+    } catch (error) {
+      console.error("Error uploading image:", error.response?.data?.message || error.message);
+    }
   };
 
   const handleRemoveImage = (e) => {
     e.preventDefault();
     setImage(null);
-    if (socket != null) sendUpdate("image", null);
+    // Pass null image directly to sendUpdate since state update is async
+    if (socket != null) sendUpdate({ image: null });
     if (fileRef.current) {
       fileRef.current.value = "";
     }
   };
+
+  const applyText1FromHistory = (value) => {
+    const val = value || "";
+    setText1(val);
+    // Pass the new text1 value directly to debouncedSendUpdate since state update is async
+    if (socket != null) debouncedSendUpdate({ text1: val });
+  };
+
+  const applyText2FromHistory = (value) => {
+    const val = value || "";
+    setText2(val);
+    // Pass the new text2 value directly to debouncedSendUpdate since state update is async
+    if (socket != null) debouncedSendUpdate({ text2: val });
+  };
+
+  const applyText3FromHistory = (value) => {
+    const val = value || "";
+    setText3(val);
+    // Pass the new text3 value directly to debouncedSendUpdate since state update is async
+    if (socket != null) debouncedSendUpdate({ text3: val });
+  };
+
+  const applyImageFromHistory = (value) => {
+    const imageValue = value || null;
+    setImage(imageValue);
+    // Pass the new image value directly to sendUpdate since state update is async
+    if (socket != null) sendUpdate({ image: imageValue });
+  };
+
+  const applyCompleteChangesFromHistory = (data) => {
+    const { text1, text2, text3, image } = data;
+    setText1(text1);
+    setText2(text2);
+    setText3(text3);
+    setImage(image);
+    // Pass all values directly to debouncedSendUpdate since state updates are async
+    if (socket != null) debouncedSendUpdate({ text1, text2, text3, image });
+  }
 
   return (
     <div>
@@ -271,9 +369,33 @@ const SyncedWindowBase = ({ title }) => {
         <img
           src={image}
           alt="Synced"
-          style={{ maxWidth: "100%", marginTop: "10px" }}
+          className="synced-image"
         />
       )}
+      <div className="version-history-container">
+        <h2 className="version-history-title">
+          Version History
+        </h2>
+        {versionHistory.length === 0 ? (
+          <p className="version-history-empty">No version history available</p>
+        ) : (
+          <>
+            {versionHistory.map((versionData) => (
+              <Accordion 
+                key={versionData._id || versionData.version} 
+                versionData={versionData} 
+                versionHistoryPagination={versionHistoryPagination} 
+                handleText1Change={applyText1FromHistory}
+                handleText2Change={applyText2FromHistory}
+                handleText3Change={applyText3FromHistory}
+                handleImageChange={applyImageFromHistory}
+                applyCompleteChangesFromHistory={applyCompleteChangesFromHistory}
+              />
+            ))}
+            {/* Pagination controls can be added here using versionHistoryPagination */}
+          </>
+        )}
+      </div>
     </div>
   );
 };

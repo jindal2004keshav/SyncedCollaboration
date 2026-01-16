@@ -80,7 +80,7 @@ const handleUpdate = async (data, io, windowId) => {
   console.log("handleUpdate called with data: ", data);
   
   try {
-    const { type, value, _id: userId, componentName } = data;
+    const { text1, text2, text3, image, _id: userId, componentName } = data;
     const windowIdFromData = componentName || windowId;
 
     if (!windowIdFromData) {
@@ -168,19 +168,17 @@ const handleUpdate = async (data, io, windowId) => {
     // Create a new version doc
     const newVersion = latestVersion + 1;
     
-    // Create patch from the update
-    const patch = {};
-    if (type === 'text1') patch.text1 = value;
-    if (type === 'text2') patch.text2 = value;
-    if (type === 'text3') patch.text3 = value;
-    if (type === 'image') patch.image = value;
-
-    // Merge latest data with patch
-    // Handle both Mongoose documents and plain objects
+    // Use the entire data object sent from client
+    // Handle both Mongoose documents and plain objects for latest data
     const latestData = latestVersionDoc.data.toObject ? latestVersionDoc.data.toObject() : latestVersionDoc.data;
+    
+    // Merge latest data with the new data from client
+    // Client sends the complete current state, so we use it directly
     const newData = {
-      ...latestData,
-      ...patch
+      text1: text1 !== undefined ? text1 : latestData.text1 || "",
+      text2: text2 !== undefined ? text2 : latestData.text2 || "",
+      text3: text3 !== undefined ? text3 : latestData.text3 || "",
+      image: image !== undefined ? image : latestData.image || null
     };
 
     // Create new version document
@@ -212,7 +210,6 @@ const handleUpdate = async (data, io, windowId) => {
       io.to(windowIdFromData).emit("windowUpdated", {
         windowId: windowIdFromData,
         window: newWindow,
-        type: type,
         updatedBy: userId
       });
     }
@@ -234,4 +231,66 @@ const handleUpdate = async (data, io, windowId) => {
   }
 }
 
-module.exports = { handleGetLatestVersion, handleUpdate };
+const handleGetVersionHistory = async (req, res, next) => {
+  const windowId = req.params.windowid;
+  const userId = req.user?._id;
+  const page = parseInt(req.query.page) || 1;
+  const limit = parseInt(req.query.limit) || 10;
+
+  if (!windowId) {
+    return next(new HttpError("windowId is required", 400));
+  }
+
+  if (!userId) {
+    return next(new HttpError("Unauthorized", 401));
+  }
+
+  // Validate pagination parameters
+  if (page < 1) {
+    return next(new HttpError("Page must be greater than 0", 400));
+  }
+
+  if (limit < 1 || limit > 100) {
+    return next(new HttpError("Limit must be between 1 and 100", 400));
+  }
+
+  try {
+    // Calculate skip value for pagination
+    const skip = (page - 1) * limit;
+
+    // Get total count of versions for this window
+    const totalVersions = await WindowVersion.countDocuments({ windowId });
+
+    // Calculate total pages
+    const totalPages = Math.ceil(totalVersions / limit);
+
+    // Fetch versions with pagination, sorted by version descending (newest first)
+    const versions = await WindowVersion.find({ windowId })
+      .sort({ version: -1 }) // Sort by version descending (newest first)
+      .skip(skip)
+      .limit(limit)
+      .select("-__v") // Exclude version field from mongoose
+      .lean(); // Convert to plain JavaScript objects
+
+    return res.status(200).json({
+      success: true,
+      message: "Version history fetched successfully",
+      data: {
+        versions,
+        pagination: {
+          currentPage: page,
+          totalPages,
+          totalVersions,
+          limit,
+          hasNextPage: page < totalPages,
+          hasPrevPage: page > 1
+        }
+      }
+    });
+  } catch (err) {
+    console.log("Internal error while getting version history", err);
+    return next(new HttpError("Internal error while getting version history", 500));
+  }
+}
+
+module.exports = { handleGetLatestVersion, handleUpdate, handleGetVersionHistory };
