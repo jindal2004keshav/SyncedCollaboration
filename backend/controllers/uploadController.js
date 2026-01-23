@@ -28,7 +28,7 @@ const handleImageUpload = async (req, res, next) => {
       folder: 'synced-collaboration',
       resource_type: 'auto' // Automatically detect image/video
     });
-
+    console.log("image Url: ", result.secure_url);
     return res.status(200).json({
       success: true,
       message: "Image uploaded successfully",

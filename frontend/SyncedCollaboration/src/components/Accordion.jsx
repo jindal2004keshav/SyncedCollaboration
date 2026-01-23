@@ -17,7 +17,7 @@ const Accordion = ({ versionData, versionHistoryPagination, handleText1Change, h
       minute: "2-digit",
     });
   };
-  console.log("versionData: ", versionData);
+  // console.log("versionData: ", versionData);
   const hasImage = versionData.data?.image && versionData.data.image !== null && versionData.data.image !== "";
 
   return (

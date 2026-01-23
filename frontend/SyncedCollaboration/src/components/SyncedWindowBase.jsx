@@ -5,6 +5,7 @@ import { useAuth } from "../context/AuthProvider";
 import {api} from "../api/axios";
 import useDebouncedCallback from "../hooks/useDebouncedCallback";
 import Accordion from "./Accordion";
+import PixiBoard from "./PixiBoard";
 import "./SyncedWindowBase.css";
 
 const SyncedWindowBase = ({ title }) => {
@@ -49,7 +50,7 @@ const SyncedWindowBase = ({ title }) => {
     try {
       const windowId = location.pathname.split("/").pop();
       const res = await api.get(`/api/v1/windows/${windowId}/latest`);
-      console.log("currentWindowData: ", res.data);
+      // console.log("currentWindowData: ", res.data);
       if (res.data.success) {
         const windowData = res.data.data.window;
         setText1(windowData.data.text1 || "");
@@ -88,7 +89,7 @@ const SyncedWindowBase = ({ title }) => {
         const pagination = res.data.data.pagination || {};
         
         setVersionHistory(versions);
-        console.log("versionHistory: ", versions);
+        // console.log("versionHistory: ", versions);
         setVersionHistoryPagination({
           currentPage: pagination.currentPage || page,
           totalPages: pagination.totalPages || 1,
@@ -120,7 +121,7 @@ const SyncedWindowBase = ({ title }) => {
 
   useEffect(() => {
     fetchWindowVersionHistory(versionHistoryPage, versionHistoryLimit);
-  }, [versionHistoryPage, versionHistoryLimit, fetchWindowVersionHistory]);
+  }, [versionHistoryPage, versionHistoryLimit, baseVersion]);
 
   // Handle windowUpdated broadcast from server
   useEffect(() => {
@@ -265,6 +266,13 @@ const SyncedWindowBase = ({ title }) => {
     try {
       const formData = new FormData();
       formData.append('image', file);
+      // check if file is already an url, if yes then don't upload
+      console.log(file);
+      if(file.name.startsWith("http")) {
+        setImage(file);
+        if (socket != null) sendUpdate({ image: file });
+        return;
+      }
       // Upload to Cloudinary via backend
       const uploadRes = await api.post('/api/v1/windows/upload-image', formData, {
         headers: {
@@ -317,6 +325,7 @@ const SyncedWindowBase = ({ title }) => {
 
   const applyImageFromHistory = (value) => {
     const imageValue = value || null;
+    console.log("applyImageFromHistory called with value: ", imageValue);
     setImage(imageValue);
     // Pass the new image value directly to sendUpdate since state update is async
     if (socket != null) sendUpdate({ image: imageValue });
@@ -394,7 +403,11 @@ const SyncedWindowBase = ({ title }) => {
             ))}
             {/* Pagination controls can be added here using versionHistoryPagination */}
           </>
+
         )}
+      </div>
+      <div className="pixi-board" style={{ width: "100%", height: "100vh", padding:0 }}>
+        <PixiBoard />
       </div>
     </div>
   );
