@@ -15,6 +15,28 @@ export default function PixiBoard() {
 
   const [selectedId, setSelectedId] = useState(null);
   const [imageUrl, setImageUrl] = useState(null);
+  const [selectedIsGraphic, setSelectedIsGraphic] = useState(false);
+
+  // Helpers for transform math across Sprite + Graphics
+  const getBaseSize = (obj) => {
+    // For Graphics we set __baseWidth/__baseHeight when creating the shape.
+    if (obj?.__baseWidth && obj?.__baseHeight) {
+      return { w: obj.__baseWidth, h: obj.__baseHeight };
+    }
+
+    // For Sprite: use underlying texture size if available.
+    if (obj?.texture?.width && obj?.texture?.height) {
+      return { w: obj.texture.width, h: obj.texture.height };
+    }
+
+    // Fallback: infer unscaled size from current size / scale.
+    const sx = obj?.scale?.x || 1;
+    const sy = obj?.scale?.y || 1;
+    return {
+      w: sx ? obj.width / sx : obj.width,
+      h: sy ? obj.height / sy : obj.height,
+    };
+  };
 
   // global drag state
   const dragStateRef = useRef({
@@ -62,10 +84,18 @@ export default function PixiBoard() {
     const selection = selectionBoxRef.current;
     if (!sprite || !selection) return;
 
-    const bounds = sprite.getBounds();
-
     selection.clear();
-    selection.rect(bounds.x, bounds.y, bounds.width, bounds.height);
+
+    // Draw selection box in sprite's local space and then align with sprite's
+    // world position / rotation so it matches exactly (including rotation).
+    const w = sprite.width;
+    const h = sprite.height;
+
+    selection.position.set(sprite.x, sprite.y);
+    selection.rotation = sprite.rotation;
+
+    // Because the sprite's anchor is set to 0.5, 0.5 we draw from center
+    selection.rect(-w / 2, -h / 2, w, h);
     selection.stroke({ width: 2, color: 0x22c55e, alpha: 1 });
     selection.visible = true;
   };
@@ -73,6 +103,7 @@ export default function PixiBoard() {
   const clearSelection = () => {
     selectedSpriteRef.current = null;
     setSelectedId(null);
+    setSelectedIsGraphic(false);
 
     if (selectionBoxRef.current) selectionBoxRef.current.visible = false;
 
@@ -86,6 +117,7 @@ export default function PixiBoard() {
   const selectSprite = (sprite) => {
     selectedSpriteRef.current = sprite;
     setSelectedId(sprite._id);
+    setSelectedIsGraphic(sprite instanceof Graphics);
     updateSelectionBox();
   };
 
@@ -109,21 +141,58 @@ export default function PixiBoard() {
       return;
     }
 
-    const b = sprite.getBounds();
-
     transformer.clear();
-    transformer.rect(b.x, b.y, b.width, b.height);
+
+    // Draw transformer aligned with the sprite's transform (position + rotation)
+    // sprite.width and sprite.height already account for scale
+    const w = sprite.width;
+    const h = sprite.height;
+
+    transformer.position.set(sprite.x, sprite.y);
+    transformer.rotation = sprite.rotation;
+
+    // Rectangle centered at sprite (since anchor is 0.5, 0.5)
+    transformer.rect(-w / 2, -h / 2, w, h);
     transformer.stroke({ width: 2, color: 0x22c55e });
 
     transformer.visible = true;
 
-    // handles positions (MVP: axis-aligned bbox)
-    handles.tl.position.set(b.x, b.y);
-    handles.tr.position.set(b.x + b.width, b.y);
-    handles.bl.position.set(b.x, b.y + b.height);
-    handles.br.position.set(b.x + b.width, b.y + b.height);
+    // Handle positions: compute corners in sprite's local space (center is at 0,0 due to anchor 0.5)
+    // Then transform to world coordinates accounting for rotation
+    const cos = Math.cos(sprite.rotation);
+    const sin = Math.sin(sprite.rotation);
+    const cx = sprite.x;
+    const cy = sprite.y;
 
-    handles.rot.position.set(b.x + b.width / 2, b.y - 30);
+    // Local corner positions relative to sprite center
+    const localCorners = {
+      tl: { x: -w / 2, y: -h / 2 },
+      tr: { x:  w / 2, y: -h / 2 },
+      bl: { x: -w / 2, y:  h / 2 },
+      br: { x:  w / 2, y:  h / 2 },
+      rot: { x: 0, y: -h / 2 - 30 },
+    };
+
+    // Transform local coordinates to world coordinates using rotation matrix
+    const transformPoint = (local) => {
+      return {
+        x: cx + local.x * cos - local.y * sin,
+        y: cy + local.x * sin + local.y * cos,
+      };
+    };
+
+    // Set handle positions in world space
+    const tlWorld = transformPoint(localCorners.tl);
+    const trWorld = transformPoint(localCorners.tr);
+    const blWorld = transformPoint(localCorners.bl);
+    const brWorld = transformPoint(localCorners.br);
+    const rotWorld = transformPoint(localCorners.rot);
+
+    handles.tl.position.set(tlWorld.x, tlWorld.y);
+    handles.tr.position.set(trWorld.x, trWorld.y);
+    handles.bl.position.set(blWorld.x, blWorld.y);
+    handles.br.position.set(brWorld.x, brWorld.y);
+    handles.rot.position.set(rotWorld.x, rotWorld.y);
 
     Object.values(handles).forEach((h) => (h.visible = true));
   };
@@ -201,12 +270,59 @@ export default function PixiBoard() {
         const sprite = selectedSpriteRef.current;
         if (!sprite) return;
 
+        // Calculate opposite corner that should stay fixed
+        const w = sprite.width;
+        const h = sprite.height;
+        const cos = Math.cos(sprite.rotation);
+        const sin = Math.sin(sprite.rotation);
+        const cx = sprite.x;
+        const cy = sprite.y;
+
+        const transformPoint = (local) => {
+          return {
+            x: cx + local.x * cos - local.y * sin,
+            y: cy + local.x * sin + local.y * cos,
+          };
+        };
+
+        // Local corner positions
+        const corners = {
+          tl: { x: -w / 2, y: -h / 2 },
+          tr: { x:  w / 2, y: -h / 2 },
+          bl: { x: -w / 2, y:  h / 2 },
+          br: { x:  w / 2, y:  h / 2 },
+        };
+
+        // Opposite corners map
+        const oppositeCorners = {
+          tl: "br",
+          tr: "bl",
+          bl: "tr",
+          br: "tl",
+        };
+
+        const draggedCorner = corners[handleKey];
+        const fixedCorner = corners[oppositeCorners[handleKey]];
+
+        // World positions
+        const draggedWorld = transformPoint(draggedCorner);
+        const fixedWorld = transformPoint(fixedCorner);
+
+        const base = getBaseSize(sprite);
+
         t.mode = "resize";
         t.handle = handleKey;
         t.start = {
           mouse: { x: e.global.x, y: e.global.y },
+          spriteX: sprite.x,
+          spriteY: sprite.y,
+          spriteRotation: sprite.rotation,
           scaleX: sprite.scale.x,
           scaleY: sprite.scale.y,
+          baseWidth: base.w,
+          baseHeight: base.h,
+          draggedWorldStart: draggedWorld,
+          fixedWorld: fixedWorld,
         };
       };
 
@@ -248,15 +364,75 @@ export default function PixiBoard() {
           return;
         }
 
-        // resize (MVP scale based)
+        // resize: keep opposite corner fixed
         if (t.mode === "resize" && sprite) {
-          const dx = e.global.x - t.start.mouse.x;
-          const dy = e.global.y - t.start.mouse.y;
+          const start = t.start;
+          const fixedWorld = start.fixedWorld;
+          
+          // Current cursor position is where the dragged corner should be
+          const newDraggedWorld = { x: e.global.x, y: e.global.y };
 
-          const sx = t.start.scaleX + dx / 300;
-          const sy = t.start.scaleY + dy / 300;
+          // Calculate the diagonal distance from fixed to dragged corner (new)
+          const worldDx = newDraggedWorld.x - fixedWorld.x;
+          const worldDy = newDraggedWorld.y - fixedWorld.y;
+          const newWorldDistance = Math.sqrt(worldDx * worldDx + worldDy * worldDy);
 
-          sprite.scale.set(Math.max(0.05, sx), Math.max(0.05, sy));
+          // Calculate original diagonal distance from fixed to dragged corner (at start)
+          const originalDx = start.draggedWorldStart.x - fixedWorld.x;
+          const originalDy = start.draggedWorldStart.y - fixedWorld.y;
+          const originalWorldDistance = Math.sqrt(originalDx * originalDx + originalDy * originalDy);
+
+          // Calculate scale factor based on distance ratio
+          const scaleFactor = originalWorldDistance > 0 ? newWorldDistance / originalWorldDistance : 1;
+
+          // Apply scale proportionally
+          const newScaleX = start.scaleX * scaleFactor;
+          const newScaleY = start.scaleY * scaleFactor;
+
+          // Ensure minimum scale
+          const minScale = 0.05;
+          const finalScaleX = Math.max(minScale, newScaleX);
+          const finalScaleY = Math.max(minScale, newScaleY);
+
+          // Calculate new center position to keep fixed corner in place
+          // Get local corner positions (in texture space)
+          const corners = {
+            tl: { x: -start.baseWidth / 2, y: -start.baseHeight / 2 },
+            tr: { x:  start.baseWidth / 2, y: -start.baseHeight / 2 },
+            bl: { x: -start.baseWidth / 2, y:  start.baseHeight / 2 },
+            br: { x:  start.baseWidth / 2, y:  start.baseHeight / 2 },
+          };
+
+          const oppositeCorners = {
+            tl: "br",
+            tr: "bl",
+            bl: "tr",
+            br: "tl",
+          };
+
+          const fixedCornerLocal = corners[oppositeCorners[t.handle]];
+
+          // Transform fixed corner from local to world space with new scale
+          const cos = Math.cos(start.spriteRotation);
+          const sin = Math.sin(start.spriteRotation);
+
+          // Fixed corner in local space with new scale
+          const scaledFixedLocalX = fixedCornerLocal.x * finalScaleX;
+          const scaledFixedLocalY = fixedCornerLocal.y * finalScaleY;
+
+          // Calculate where fixed corner would be with new scale at old center
+          const tempFixedWorldX = start.spriteX + scaledFixedLocalX * cos - scaledFixedLocalY * sin;
+          const tempFixedWorldY = start.spriteY + scaledFixedLocalX * sin + scaledFixedLocalY * cos;
+
+          // Calculate offset to keep fixed corner at original world position
+          const offsetX = fixedWorld.x - tempFixedWorldX;
+          const offsetY = fixedWorld.y - tempFixedWorldY;
+
+          // Update sprite
+          sprite.scale.set(finalScaleX, finalScaleY);
+          sprite.x = start.spriteX + offsetX;
+          sprite.y = start.spriteY + offsetY;
+
           return;
         }
 
@@ -307,6 +483,107 @@ export default function PixiBoard() {
     };
   }, []);
 
+  const addGraphic = (type) => {
+    const app = appRef.current;
+    if (!app) return;
+
+    const g = new Graphics();
+    g.eventMode = "static";
+    g.cursor = "pointer";
+
+    // Draw centered shapes so (0,0) is the center (like Sprite with anchor 0.5)
+    const size = 160;
+    g.clear();
+
+    if (type === "rect") {
+      g.rect(-size / 2, -size / 2, size, size);
+      g.fill(0x60a5fa);
+      g.__baseWidth = size;
+      g.__baseHeight = size;
+      g.__shapeType = "rect";
+    } else if (type === "circle") {
+      g.circle(0, 0, size / 2);
+      g.fill(0xfbbf24);
+      g.__baseWidth = size;
+      g.__baseHeight = size;
+      g.__shapeType = "circle";
+    } else if (type === "triangle") {
+      const half = size / 2;
+      g.poly([
+        0, -half,
+        half, half,
+        -half, half,
+      ]);
+      g.fill(0x34d399);
+      g.__baseWidth = size;
+      g.__baseHeight = size;
+      g.__shapeType = "triangle";
+    } else {
+      return;
+    }
+
+    // No stroke (border) for graphics
+    g.__strokeWidth = 0;
+    g.__strokeColor = 0x000000;
+
+    g._id = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+    g.x = app.screen.width / 2;
+    g.y = app.screen.height / 2;
+    g.scale.set(1);
+    g.rotation = 0;
+
+    g.on("pointerdown", (e) => {
+      e.stopPropagation();
+      selectSprite(g);
+
+      // start drag only if we are NOT resizing/rotating
+      const t = transformRef.current;
+      if (t.mode) return;
+
+      const drag = dragStateRef.current;
+      drag.dragging = true;
+      drag.target = g;
+      drag.offsetX = e.global.x - g.x;
+      drag.offsetY = e.global.y - g.y;
+    });
+
+    app.stage.addChild(g);
+
+    // ensure overlays remain top-most
+    if (selectionBoxRef.current) app.stage.addChild(selectionBoxRef.current);
+    if (transformerRef.current) app.stage.addChild(transformerRef.current);
+    Object.values(handlesRef.current).forEach((h) => app.stage.addChild(h));
+
+    selectSprite(g);
+  };
+
+  const recolorSelectedGraphic = (fillColor) => {
+    const obj = selectedSpriteRef.current;
+    if (!obj) return;
+    if (!(obj instanceof Graphics)) return;
+
+    const type = obj.__shapeType;
+    const w = obj.__baseWidth || 160;
+    const h = obj.__baseHeight || 160;
+    const size = Math.min(w, h);
+
+    obj.clear();
+
+    if (type === "rect") {
+      obj.rect(-size / 2, -size / 2, size, size);
+      obj.fill(fillColor);
+    } else if (type === "circle") {
+      obj.circle(0, 0, size / 2);
+      obj.fill(fillColor);
+    } else if (type === "triangle") {
+      const half = size / 2;
+      obj.poly([0, -half, half, half, -half, half]);
+      obj.fill(fillColor);
+    }
+
+    obj.__fillColor = fillColor;
+  };
+
   // ADD SPRITE WHEN imageUrl changes
   useEffect(() => {
     if (!imageUrl) return;
@@ -329,6 +606,9 @@ export default function PixiBoard() {
       const maxW = app.screen.width / 3;
       const scale = maxW / sprite.width;
       sprite.scale.set(scale);
+      // store base size for resizing math
+      sprite.__baseWidth = sprite.texture.width;
+      sprite.__baseHeight = sprite.texture.height;
 
       sprite.on("pointerdown", (e) => {
         e.stopPropagation();
@@ -361,18 +641,74 @@ export default function PixiBoard() {
 
   return (
     <>
-      <div style={{ padding: 12, color: "white", background: "#0f172a" }}>
+      <div
+        style={{
+          padding: 12,
+          color: "white",
+          background: "#0f172a",
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+        }}
+      >
         <input type="file" accept="image/*" onChange={uploadImage} />
-        <button
-          onClick={deleteSelected}
-          disabled={!selectedId}
-          style={{ marginLeft: 12 }}
-        >
+
+        <button onClick={deleteSelected} disabled={!selectedId}>
           Delete Selected
         </button>
-        <span style={{ marginLeft: 12, opacity: 0.85 }}>
+
+        <span style={{ opacity: 0.85 }}>
           Selected: {selectedId ? selectedId.slice(0, 8) : "none"}
         </span>
+
+        <div style={{ width: 1, height: 24, background: "#334155", margin: "0 4px" }} />
+
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            onClick={() => addGraphic("rect")}
+            title="Add rectangle"
+            style={{ width: 34, height: 34, padding: 4, display: "grid", placeItems: "center" }}
+          >
+            <img src="/rectangle.svg" alt="rectangle" style={{ width: 18, height: 18 }} />
+          </button>
+          <button
+            onClick={() => addGraphic("triangle")}
+            title="Add triangle"
+            style={{ width: 34, height: 34, padding: 4, display: "grid", placeItems: "center" }}
+          >
+            <img src="/triangle.svg" alt="triangle" style={{ width: 18, height: 18 }} />
+          </button>
+          <button
+            onClick={() => addGraphic("circle")}
+            title="Add circle"
+            style={{ width: 34, height: 34, padding: 4, display: "grid", placeItems: "center" }}
+          >
+            <img src="/circle.svg" alt="circle" style={{ width: 18, height: 18 }} />
+          </button>
+        </div>
+
+        <div style={{ width: 1, height: 24, background: "#334155", margin: "0 4px" }} />
+
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          {[0x60a5fa, 0x34d399, 0xfbbf24, 0xf87171].map((c) => (
+            <button
+              key={c}
+              disabled={!selectedIsGraphic}
+              onClick={() => recolorSelectedGraphic(c)}
+              title={selectedIsGraphic ? "Set graphic color" : "Select a graphic to enable colors"}
+              style={{
+                width: 22,
+                height: 22,
+                borderRadius: 6,
+                border: "2px solid #e2e8f0",
+                background: `#${c.toString(16).padStart(6, "0")}`,
+                opacity: selectedIsGraphic ? 1 : 0.35,
+                cursor: selectedIsGraphic ? "pointer" : "not-allowed",
+              }}
+            />
+          ))}
+        </div>
       </div>
 
       <div
