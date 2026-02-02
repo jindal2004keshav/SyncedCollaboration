@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Assets, Sprite, Application, Graphics } from "pixi.js";
 import { api } from "../api/axios";
+import "./PixiBoard.css";
 
 export default function PixiBoard() {
   const containerRef = useRef(null);
@@ -12,6 +13,7 @@ export default function PixiBoard() {
 
   const transformerRef = useRef(null);
   const handlesRef = useRef({});
+  const crophandlesRef = useRef({});
 
   const [selectedId, setSelectedId] = useState(null);
   const [imageUrl, setImageUrl] = useState(null);
@@ -251,6 +253,24 @@ export default function PixiBoard() {
       handles.rot = createHandle("grab");
       handlesRef.current = handles;
 
+      const cropHandles = {};
+      const createCropHandle = (cursor) => {
+        const g = new Graphics();
+        g.crop(0, 0, 7);
+        g.fill(0xffffff);
+        g.stroke({ width: 2, color: 0x22c55e });
+        g.eventMode = "static";
+        g.cursor = cursor;
+        g.visible = false;
+        app.stage.addChild(g);
+        return g;
+      };
+      cropHandles.l = createCropHandle("ew-resize");
+      cropHandles.r = createCropHandle("ew-resize");
+      cropHandles.t = createCropHandle("ns-resize");
+      cropHandles.b = createCropHandle("ns-resize");
+      crophandlesRef.current = cropHandles;
+
       const t = transformRef.current;
 
       // clicking empty stage => deselect
@@ -351,7 +371,22 @@ export default function PixiBoard() {
         };
       };
 
+      const startCrop = (e) => {
+        e.stopPropagation();
+        const sprite = selectedSpriteRef.current;
+        if (!sprite) return;
+
+        t.mode = "crop";
+        t.start = {
+          mouse: { x: e.global.x, y: e.global.y },
+        };
+      }
+
       handles.rot.on("pointerdown", startRotate);
+      crophandlesRef.current.l.on("pointerdown", startCrop);
+      crophandlesRef.current.r.on("pointerdown", startCrop);
+      crophandlesRef.current.t.on("pointerdown", startCrop);
+      crophandlesRef.current.b.on("pointerdown", startCrop);
 
       // ---------- GLOBAL MOVE / UP ----------
       app.stage.on("pointermove", (e) => {
@@ -434,6 +469,14 @@ export default function PixiBoard() {
           sprite.y = start.spriteY + offsetY;
 
           return;
+        }
+
+        // crop
+        if (t.mode === "crop" && sprite) {
+          const start = t.start;
+          const mouse = start.mouse;
+          const x = e.global.x;
+          const y = e.global.y;
         }
 
         // drag move
@@ -641,84 +684,65 @@ export default function PixiBoard() {
 
   return (
     <>
-      <div
-        style={{
-          padding: 12,
-          color: "white",
-          background: "#0f172a",
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          flexWrap: "wrap",
-        }}
-      >
+      <div className="pixi-toolbar">
         <input type="file" accept="image/*" onChange={uploadImage} />
 
         <button onClick={deleteSelected} disabled={!selectedId}>
           Delete Selected
         </button>
 
-        <span style={{ opacity: 0.85 }}>
+        <span className="pixi-toolbar-selected-text">
           Selected: {selectedId ? selectedId.slice(0, 8) : "none"}
         </span>
 
-        <div style={{ width: 1, height: 24, background: "#334155", margin: "0 4px" }} />
+        <div className="pixi-toolbar-divider" />
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div className="pixi-shape-buttons">
           <button
             onClick={() => addGraphic("rect")}
             title="Add rectangle"
-            style={{ width: 34, height: 34, padding: 4, display: "grid", placeItems: "center" }}
+            className="pixi-shape-button"
           >
-            <img src="/rectangle.svg" alt="rectangle" style={{ width: 18, height: 18 }} />
+            <img src="/rectangle.svg" alt="rectangle" />
           </button>
           <button
             onClick={() => addGraphic("triangle")}
             title="Add triangle"
-            style={{ width: 34, height: 34, padding: 4, display: "grid", placeItems: "center" }}
+            className="pixi-shape-button"
           >
-            <img src="/triangle.svg" alt="triangle" style={{ width: 18, height: 18 }} />
+            <img src="/triangle.svg" alt="triangle" />
           </button>
           <button
             onClick={() => addGraphic("circle")}
             title="Add circle"
-            style={{ width: 34, height: 34, padding: 4, display: "grid", placeItems: "center" }}
+            className="pixi-shape-button"
           >
-            <img src="/circle.svg" alt="circle" style={{ width: 18, height: 18 }} />
+            <img src="/circle.svg" alt="circle" />
           </button>
         </div>
 
-        <div style={{ width: 1, height: 24, background: "#334155", margin: "0 4px" }} />
+        <div className="pixi-toolbar-divider" />
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div className="pixi-color-buttons">
           {[0x60a5fa, 0x34d399, 0xfbbf24, 0xf87171].map((c) => (
             <button
               key={c}
               disabled={!selectedIsGraphic}
               onClick={() => recolorSelectedGraphic(c)}
               title={selectedIsGraphic ? "Set graphic color" : "Select a graphic to enable colors"}
+              className={
+                "pixi-color-button " +
+                (selectedIsGraphic ? "enabled" : "disabled")
+              }
               style={{
-                width: 22,
-                height: 22,
-                borderRadius: 6,
-                border: "2px solid #e2e8f0",
                 background: `#${c.toString(16).padStart(6, "0")}`,
-                opacity: selectedIsGraphic ? 1 : 0.35,
-                cursor: selectedIsGraphic ? "pointer" : "not-allowed",
               }}
             />
           ))}
         </div>
       </div>
 
-      <div
-        ref={containerRef}
-        style={{
-          width: "100%",
-          height: "95vh",
-          overflow: "hidden",
-        }}
-      />
+      <div ref={containerRef} className="pixi-canvas-container" />
     </>
   );
 }
