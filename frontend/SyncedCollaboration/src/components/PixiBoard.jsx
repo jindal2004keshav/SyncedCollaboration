@@ -15,9 +15,9 @@ export default function PixiBoard() {
   const handlesRef = useRef({});
   const crophandlesRef = useRef({});
 
+  const [selectedIsGraphic, setSelectedIsGraphic] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [imageUrl, setImageUrl] = useState(null);
-  const [selectedIsGraphic, setSelectedIsGraphic] = useState(false);
 
   // Helpers for transform math across Sprite + Graphics
   const getBaseSize = (obj) => {
@@ -86,18 +86,33 @@ export default function PixiBoard() {
     const selection = selectionBoxRef.current;
     if (!sprite || !selection) return;
 
-    selection.clear();
+    // selection.clear();
 
-    // Draw selection box in sprite's local space and then align with sprite's
-    // world position / rotation so it matches exactly (including rotation).
-    const w = sprite.width;
-    const h = sprite.height;
+    // Use crop bounds if available, otherwise use full sprite bounds
+    let w, h, cxOff, cyOff;
+    if (sprite.__cropBounds) {
+      const crop = sprite.__cropBounds;
+      const sx = sprite.scale?.x || 1;
+      const sy = sprite.scale?.y || 1;
+      w = (crop.right - crop.left) * sx;
+      h = (crop.bottom - crop.top) * sy;
+
+      // IMPORTANT: crop can be asymmetric, so the cropped rect center can shift
+      // relative to the sprite's origin (which is centered due to anchor 0.5).
+      cxOff = ((crop.left + crop.right) / 2) * sx;
+      cyOff = ((crop.top + crop.bottom) / 2) * sy;
+    } else {
+      w = sprite.width;
+      h = sprite.height;
+      cxOff = 0;
+      cyOff = 0;
+    }
 
     selection.position.set(sprite.x, sprite.y);
     selection.rotation = sprite.rotation;
 
-    // Because the sprite's anchor is set to 0.5, 0.5 we draw from center
-    selection.rect(-w / 2, -h / 2, w, h);
+    // Draw rect centered at the CROP center, not always at (0,0)
+    selection.rect(cxOff - w / 2, cyOff - h / 2, w, h);
     selection.stroke({ width: 2, color: 0x22c55e, alpha: 1 });
     selection.visible = true;
   };
@@ -114,6 +129,9 @@ export default function PixiBoard() {
 
     const handles = handlesRef.current;
     Object.values(handles).forEach((h) => (h.visible = false));
+
+    const cropHandles = crophandlesRef.current;
+    if (cropHandles) Object.values(cropHandles).forEach((h) => (h.visible = false));
   };
 
   const selectSprite = (sprite) => {
@@ -127,8 +145,59 @@ export default function PixiBoard() {
     const sprite = selectedSpriteRef.current;
     if (!sprite) return;
 
+    // Clean up crop mask if exists
+    if (sprite.__cropMask) {
+      sprite.__cropMask.destroy();
+      sprite.__cropMask = null;
+    }
+    if (sprite.mask === sprite.__cropMask) {
+      sprite.mask = null;
+    }
+
     sprite.destroy();
     clearSelection();
+  };
+
+  // Apply crop mask to sprite or graphic
+  const applyCrop = (obj, cropBounds) => {
+    if (!obj || !cropBounds) return;
+
+    const app = appRef.current;
+    if (!app) return;
+
+    // Remove existing mask if any
+    if (obj.__cropMask) {
+      obj.__cropMask.destroy();
+      obj.__cropMask = null;
+    }
+    if (obj.mask === obj.__cropMask) {
+      obj.mask = null;
+    }
+
+    const cropWidth = cropBounds.right - cropBounds.left;
+    const cropHeight = cropBounds.bottom - cropBounds.top;
+
+    // Create a mask rectangle in local space (unscaled)
+    // Masks work in the object's coordinate space, so they scale automatically
+    const mask = new Graphics();
+    mask.rect(cropBounds.left, cropBounds.top, cropWidth, cropHeight);
+    mask.fill(0xffffff);
+    
+    // Position mask at object's world position
+    mask.position.set(obj.x, obj.y);
+    mask.rotation = obj.rotation;
+    // Scale mask to match object's scale (masks need to be scaled explicitly)
+    mask.scale.set(obj.scale?.x || 1, obj.scale?.y || 1);
+    
+    // Add mask to stage (needs to be in the display tree)
+    app.stage.addChild(mask);
+    
+    // Apply mask to object
+    obj.mask = mask;
+    obj.__cropMask = mask;
+    
+    // Store crop bounds for later use
+    obj.__cropBounds = cropBounds;
   };
 
   // Transformer (rectangle + handles)
@@ -136,25 +205,52 @@ export default function PixiBoard() {
     const sprite = selectedSpriteRef.current;
     const transformer = transformerRef.current;
     const handles = handlesRef.current;
+    const cropHandles = crophandlesRef.current;
 
     if (!sprite || !transformer) {
       if (transformer) transformer.visible = false;
       Object.values(handles).forEach((h) => (h.visible = false));
+      if (cropHandles) Object.values(cropHandles).forEach((h) => (h.visible = false));
       return;
     }
 
     transformer.clear();
 
-    // Draw transformer aligned with the sprite's transform (position + rotation)
-    // sprite.width and sprite.height already account for scale
-    const w = sprite.width;
-    const h = sprite.height;
+    // Get base size for calculations
+    const base = getBaseSize(sprite);
+    const scaleX = sprite.scale?.x || 1;
+    const scaleY = sprite.scale?.y || 1;
+
+    // Use crop bounds if available, otherwise use full sprite bounds
+    let cropBounds;
+    let w, h, cxOff, cyOff;
+    if (sprite.__cropBounds) {
+      cropBounds = sprite.__cropBounds;
+      // Visual dimensions (scaled)
+      w = (cropBounds.right - cropBounds.left) * scaleX;
+      h = (cropBounds.bottom - cropBounds.top) * scaleY;
+      // Cropped rect center offset (scaled)
+      cxOff = ((cropBounds.left + cropBounds.right) / 2) * scaleX;
+      cyOff = ((cropBounds.top + cropBounds.bottom) / 2) * scaleY;
+    } else {
+      w = sprite.width;
+      h = sprite.height;
+      cxOff = 0;
+      cyOff = 0;
+      // Create default crop bounds for positioning
+      cropBounds = {
+        left: -base.w / 2,
+        right: base.w / 2,
+        top: -base.h / 2,
+        bottom: base.h / 2,
+      };
+    }
 
     transformer.position.set(sprite.x, sprite.y);
     transformer.rotation = sprite.rotation;
 
-    // Rectangle centered at sprite (since anchor is 0.5, 0.5)
-    transformer.rect(-w / 2, -h / 2, w, h);
+    // Rectangle centered at the crop center (can be shifted)
+    transformer.rect(cxOff - w / 2, cyOff - h / 2, w, h);
     transformer.stroke({ width: 2, color: 0x22c55e });
 
     transformer.visible = true;
@@ -166,13 +262,24 @@ export default function PixiBoard() {
     const cx = sprite.x;
     const cy = sprite.y;
 
-    // Local corner positions relative to sprite center
+    // Local corner positions relative to sprite origin (using crop center offset)
     const localCorners = {
-      tl: { x: -w / 2, y: -h / 2 },
-      tr: { x:  w / 2, y: -h / 2 },
-      bl: { x: -w / 2, y:  h / 2 },
-      br: { x:  w / 2, y:  h / 2 },
-      rot: { x: 0, y: -h / 2 - 30 },
+      tl: { x: cxOff - w / 2, y: cyOff - h / 2 },
+      tr: { x: cxOff + w / 2, y: cyOff - h / 2 },
+      bl: { x: cxOff - w / 2, y: cyOff + h / 2 },
+      br: { x: cxOff + w / 2, y: cyOff + h / 2 },
+      rot: { x: cxOff, y: cyOff - h / 2 - 30 },
+    };
+
+    // Crop handle positions: use actual crop bounds positions (scaled to match sprite scale)
+    // These are at the actual edges of the crop area
+    const cropMidX = (cropBounds.left + cropBounds.right) * scaleX / 2;
+    const cropMidY = (cropBounds.top + cropBounds.bottom) * scaleY / 2;
+    const localCropHandles = {
+      l: { x: cropBounds.left * scaleX, y: cropMidY },
+      r: { x: cropBounds.right * scaleX, y: cropMidY },
+      t: { x: cropMidX, y: cropBounds.top * scaleY },
+      b: { x: cropMidX, y: cropBounds.bottom * scaleY },
     };
 
     // Transform local coordinates to world coordinates using rotation matrix
@@ -197,6 +304,32 @@ export default function PixiBoard() {
     handles.rot.position.set(rotWorld.x, rotWorld.y);
 
     Object.values(handles).forEach((h) => (h.visible = true));
+
+    // Set crop handle positions in world space
+    if (cropHandles) {
+      const lWorld = transformPoint(localCropHandles.l);
+      const rWorld = transformPoint(localCropHandles.r);
+      const tWorld = transformPoint(localCropHandles.t);
+      const bWorld = transformPoint(localCropHandles.b);
+
+      cropHandles.l.position.set(lWorld.x, lWorld.y);
+      cropHandles.r.position.set(rWorld.x, rWorld.y);
+      cropHandles.t.position.set(tWorld.x, tWorld.y);
+      cropHandles.b.position.set(bWorld.x, bWorld.y);
+      cropHandles.l.rotation = sprite.rotation;
+      cropHandles.r.rotation = sprite.rotation;
+      cropHandles.t.rotation = sprite.rotation;
+      cropHandles.b.rotation = sprite.rotation;
+
+      Object.values(cropHandles).forEach((h) => (h.visible = true));
+    }
+
+    // Update crop mask position, rotation, and scale if it exists
+    if (sprite.__cropMask) {
+      sprite.__cropMask.position.set(sprite.x, sprite.y);
+      sprite.__cropMask.rotation = sprite.rotation;
+      sprite.__cropMask.scale.set(sprite.scale?.x || 1, sprite.scale?.y || 1);
+    }
   };
 
   // INIT PIXI ONCE
@@ -256,9 +389,10 @@ export default function PixiBoard() {
       const cropHandles = {};
       const createCropHandle = (cursor) => {
         const g = new Graphics();
-        g.crop(0, 0, 7);
+        // Draw a square crop handle (different from circular resize handles)
+        g.rect(-6, -6, 12, 12);
         g.fill(0xffffff);
-        g.stroke({ width: 2, color: 0x22c55e });
+        g.stroke({ width: 2, color: 0x22c55e }); 
         g.eventMode = "static";
         g.cursor = cursor;
         g.visible = false;
@@ -290,27 +424,22 @@ export default function PixiBoard() {
         const sprite = selectedSpriteRef.current;
         if (!sprite) return;
 
-        // Calculate opposite corner that should stay fixed
-        const w = sprite.width;
-        const h = sprite.height;
-        const cos = Math.cos(sprite.rotation);
-        const sin = Math.sin(sprite.rotation);
-        const cx = sprite.x;
-        const cy = sprite.y;
-
-        const transformPoint = (local) => {
-          return {
-            x: cx + local.x * cos - local.y * sin,
-            y: cy + local.x * sin + local.y * cos,
-          };
+        // IMPORTANT: when cropped, sprite.width/height can shift (mask/localBounds),
+        // which causes jitter. Use cropBounds in *local space* as the source of truth.
+        const base = getBaseSize(sprite);
+        const crop = sprite.__cropBounds || {
+          left: -base.w / 2,
+          right: base.w / 2,
+          top: -base.h / 2,
+          bottom: base.h / 2,
         };
 
-        // Local corner positions
+        // Local corner positions for the CURRENT cropped rect (unscaled local space)
         const corners = {
-          tl: { x: -w / 2, y: -h / 2 },
-          tr: { x:  w / 2, y: -h / 2 },
-          bl: { x: -w / 2, y:  h / 2 },
-          br: { x:  w / 2, y:  h / 2 },
+          tl: { x: crop.left, y: crop.top },
+          tr: { x: crop.right, y: crop.top },
+          bl: { x: crop.left, y: crop.bottom },
+          br: { x: crop.right, y: crop.bottom },
         };
 
         // Opposite corners map
@@ -321,19 +450,16 @@ export default function PixiBoard() {
           br: "tl",
         };
 
-        const draggedCorner = corners[handleKey];
-        const fixedCorner = corners[oppositeCorners[handleKey]];
+        const draggedLocal = corners[handleKey];
+        const fixedLocal = corners[oppositeCorners[handleKey]];
 
-        // World positions
-        const draggedWorld = transformPoint(draggedCorner);
-        const fixedWorld = transformPoint(fixedCorner);
-
-        const base = getBaseSize(sprite);
+        // World positions based on current transform
+        const draggedWorld = sprite.toGlobal(draggedLocal);
+        const fixedWorld = sprite.toGlobal(fixedLocal);
 
         t.mode = "resize";
         t.handle = handleKey;
         t.start = {
-          mouse: { x: e.global.x, y: e.global.y },
           spriteX: sprite.x,
           spriteY: sprite.y,
           spriteRotation: sprite.rotation,
@@ -343,6 +469,8 @@ export default function PixiBoard() {
           baseHeight: base.h,
           draggedWorldStart: draggedWorld,
           fixedWorld: fixedWorld,
+          fixedLocal: { ...fixedLocal },
+          cropBounds: { ...crop },
         };
       };
 
@@ -371,22 +499,38 @@ export default function PixiBoard() {
         };
       };
 
-      const startCrop = (e) => {
+      const startCrop = (handleKey, e) => {
         e.stopPropagation();
         const sprite = selectedSpriteRef.current;
         if (!sprite) return;
 
+        // Get current crop bounds (or full bounds if not cropped yet)
+        const base = getBaseSize(sprite);
+        const currentCrop = sprite.__cropBounds || {
+          left: -base.w / 2,
+          right: base.w / 2,
+          top: -base.h / 2,
+          bottom: base.h / 2,
+        };
+
         t.mode = "crop";
+        t.handle = handleKey;
         t.start = {
           mouse: { x: e.global.x, y: e.global.y },
+          spriteX: sprite.x,
+          spriteY: sprite.y,
+          spriteRotation: sprite.rotation,
+          baseWidth: base.w,
+          baseHeight: base.h,
+          cropBounds: { ...currentCrop },
         };
-      }
+      };
 
       handles.rot.on("pointerdown", startRotate);
-      crophandlesRef.current.l.on("pointerdown", startCrop);
-      crophandlesRef.current.r.on("pointerdown", startCrop);
-      crophandlesRef.current.t.on("pointerdown", startCrop);
-      crophandlesRef.current.b.on("pointerdown", startCrop);
+      crophandlesRef.current.l.on("pointerdown", (e) => startCrop("l", e));
+      crophandlesRef.current.r.on("pointerdown", (e) => startCrop("r", e));
+      crophandlesRef.current.t.on("pointerdown", (e) => startCrop("t", e));
+      crophandlesRef.current.b.on("pointerdown", (e) => startCrop("b", e));
 
       // ---------- GLOBAL MOVE / UP ----------
       app.stage.on("pointermove", (e) => {
@@ -420,53 +564,27 @@ export default function PixiBoard() {
           // Calculate scale factor based on distance ratio
           const scaleFactor = originalWorldDistance > 0 ? newWorldDistance / originalWorldDistance : 1;
 
-          // Apply scale proportionally
-          const newScaleX = start.scaleX * scaleFactor;
-          const newScaleY = start.scaleY * scaleFactor;
+          // Apply scale proportionally (uniform scaling keeps it smooth)
+          const newScale = Math.max(0.05, start.scaleX * scaleFactor);
 
-          // Ensure minimum scale
-          const minScale = 0.05;
-          const finalScaleX = Math.max(minScale, newScaleX);
-          const finalScaleY = Math.max(minScale, newScaleY);
-
-          // Calculate new center position to keep fixed corner in place
-          // Get local corner positions (in texture space)
-          const corners = {
-            tl: { x: -start.baseWidth / 2, y: -start.baseHeight / 2 },
-            tr: { x:  start.baseWidth / 2, y: -start.baseHeight / 2 },
-            bl: { x: -start.baseWidth / 2, y:  start.baseHeight / 2 },
-            br: { x:  start.baseWidth / 2, y:  start.baseHeight / 2 },
-          };
-
-          const oppositeCorners = {
-            tl: "br",
-            tr: "bl",
-            bl: "tr",
-            br: "tl",
-          };
-
-          const fixedCornerLocal = corners[oppositeCorners[t.handle]];
-
-          // Transform fixed corner from local to world space with new scale
+          // Compute new sprite position so the fixed LOCAL corner stays at fixedWorld.
+          // world = pos + rotate( local * scale )
           const cos = Math.cos(start.spriteRotation);
           const sin = Math.sin(start.spriteRotation);
 
-          // Fixed corner in local space with new scale
-          const scaledFixedLocalX = fixedCornerLocal.x * finalScaleX;
-          const scaledFixedLocalY = fixedCornerLocal.y * finalScaleY;
+          const scaledFixedLocalX = start.fixedLocal.x * newScale;
+          const scaledFixedLocalY = start.fixedLocal.y * newScale;
 
-          // Calculate where fixed corner would be with new scale at old center
-          const tempFixedWorldX = start.spriteX + scaledFixedLocalX * cos - scaledFixedLocalY * sin;
-          const tempFixedWorldY = start.spriteY + scaledFixedLocalX * sin + scaledFixedLocalY * cos;
+          const rotatedX = scaledFixedLocalX * cos - scaledFixedLocalY * sin;
+          const rotatedY = scaledFixedLocalX * sin + scaledFixedLocalY * cos;
 
-          // Calculate offset to keep fixed corner at original world position
-          const offsetX = fixedWorld.x - tempFixedWorldX;
-          const offsetY = fixedWorld.y - tempFixedWorldY;
+          // Position that keeps fixed corner pinned:
+          const newX = fixedWorld.x - rotatedX;
+          const newY = fixedWorld.y - rotatedY;
 
-          // Update sprite
-          sprite.scale.set(finalScaleX, finalScaleY);
-          sprite.x = start.spriteX + offsetX;
-          sprite.y = start.spriteY + offsetY;
+          sprite.scale.set(newScale, newScale);
+          sprite.x = newX;
+          sprite.y = newY;
 
           return;
         }
@@ -474,9 +592,67 @@ export default function PixiBoard() {
         // crop
         if (t.mode === "crop" && sprite) {
           const start = t.start;
-          const mouse = start.mouse;
-          const x = e.global.x;
-          const y = e.global.y;
+          
+          // Get current sprite scale
+          const currentScaleX = sprite.scale?.x || 1;
+          const currentScaleY = sprite.scale?.y || 1;
+          
+          // Convert mouse movement to local sprite space
+          const cos = Math.cos(-start.spriteRotation);
+          const sin = Math.sin(-start.spriteRotation);
+          
+          // Mouse delta in world space
+          const worldDx = e.global.x - start.mouse.x;
+          const worldDy = e.global.y - start.mouse.y;
+          
+          // Rotate to local space
+          const rotatedDx = worldDx * cos - worldDy * sin;
+          const rotatedDy = worldDx * sin + worldDy * cos;
+          
+          // Divide by scale to get movement in unscaled local space
+          // (crop bounds are stored in unscaled local space)
+          const localDx = rotatedDx / currentScaleX;
+          const localDy = rotatedDy / currentScaleY;
+          
+          // Get current crop bounds
+          const crop = { ...start.cropBounds };
+          
+          // Update crop bounds based on which handle is being dragged
+          const minSize = 20; // Minimum crop size (in unscaled local space)
+          
+          if (t.handle === "l") {
+            // Left handle: move left edge only
+            const newLeft = crop.left + localDx;
+            if (newLeft < crop.right - minSize) {
+              crop.left = Math.max(-start.baseWidth / 2, newLeft);
+            }
+          } else if (t.handle === "r") {
+            // Right handle: move right edge only
+            const newRight = crop.right + localDx;
+            if (newRight > crop.left + minSize) {
+              crop.right = Math.min(start.baseWidth / 2, newRight);
+            }
+          } else if (t.handle === "t") {
+            // Top handle: move top edge only
+            const newTop = crop.top + localDy;
+            if (newTop < crop.bottom - minSize) {
+              crop.top = Math.max(-start.baseHeight / 2, newTop);
+            }
+          } else if (t.handle === "b") {
+            // Bottom handle: move bottom edge only
+            const newBottom = crop.bottom + localDy;
+            if (newBottom > crop.top + minSize) {
+              crop.bottom = Math.min(start.baseHeight / 2, newBottom);
+            }
+          }
+          
+          // Store crop bounds
+          sprite.__cropBounds = crop;
+          
+          // Apply crop using mask
+          applyCrop(sprite, crop);
+          
+          return;
         }
 
         // drag move
@@ -596,6 +772,7 @@ export default function PixiBoard() {
     if (selectionBoxRef.current) app.stage.addChild(selectionBoxRef.current);
     if (transformerRef.current) app.stage.addChild(transformerRef.current);
     Object.values(handlesRef.current).forEach((h) => app.stage.addChild(h));
+    if (crophandlesRef.current) Object.values(crophandlesRef.current).forEach((h) => app.stage.addChild(h));
 
     selectSprite(g);
   };
