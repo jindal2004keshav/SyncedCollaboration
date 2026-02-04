@@ -25,7 +25,7 @@ const handleGetLatestVersion = async (req, res, next) => {
       const versionDoc = await WindowVersion.create({
         windowId,
         version: 0,
-        data: { text1: "", text2: "", text3: "", image: "" },
+        data: { text1: "", text2: "", text3: "", image: "", canvas: {} },
         createdBy: userId,
       });
 
@@ -57,7 +57,7 @@ const handleGetLatestVersion = async (req, res, next) => {
     const versionDoc = await WindowVersion.create({
       windowId,
       version: 0,
-      data: { text1: "", text2: "", text3: "", image: "" },
+      data: { text1: "", text2: "", text3: "", image: "", canvas: {} },
       createdBy: userId,
     });
 
@@ -80,7 +80,7 @@ const handleUpdate = async (data, io, windowId) => {
   console.log("handleUpdate called with data: ", data);
   
   try {
-    const { text1, text2, text3, image, _id: userId, componentName } = data;
+    const { text1, text2, text3, image, _id: userId, componentName, canvas } = data;
     const windowIdFromData = componentName || windowId;
 
     if (!windowIdFromData) {
@@ -120,7 +120,7 @@ const handleUpdate = async (data, io, windowId) => {
       const versionDoc = await WindowVersion.create({
         windowId: windowIdFromData,
         version: 0,
-        data: { text1: "", text2: "", text3: "", image: null },
+        data: { text1: "", text2: "", text3: "", image: null, canvas: {} },
         createdBy: userId,
       });
 
@@ -178,7 +178,8 @@ const handleUpdate = async (data, io, windowId) => {
       text1: text1 !== undefined ? text1 : latestData.text1 || "",
       text2: text2 !== undefined ? text2 : latestData.text2 || "",
       text3: text3 !== undefined ? text3 : latestData.text3 || "",
-      image: image !== undefined ? image : latestData.image || null
+      image: image !== undefined ? image : latestData.image || null,
+      canvas: canvas !== undefined ? canvas : latestData.canvas || {}
     };
 
     // Create new version document

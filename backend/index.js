@@ -83,7 +83,7 @@ io.on('connection', (socket) => {
     })
 
     socket.on("message", (data, ack) => {
-        console.log("Message received: ", data);
+        // console.log("Message received: ", data);
         const windowId = data.componentName;
         const currentRoom = clientToRoom.get(socket.id);
         

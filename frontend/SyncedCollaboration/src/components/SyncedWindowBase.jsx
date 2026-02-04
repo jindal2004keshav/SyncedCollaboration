@@ -17,6 +17,7 @@ const SyncedWindowBase = ({ title }) => {
   const [text2, setText2] = useState("");
   const [text3, setText3] = useState("");
   const [image, setImage] = useState(null);
+  const [canvas, setCanvas] = useState({});
   const [baseVersion, setBaseVersion] = useState(0);
   const [versionHistory, setVersionHistory] = useState([]);
   const [versionHistoryPage, setVersionHistoryPage] = useState(1);
@@ -57,6 +58,7 @@ const SyncedWindowBase = ({ title }) => {
         setText2(windowData.data.text2 || "");
         setText3(windowData.data.text3 || "");
         setImage(windowData.data.image || null);
+        setCanvas(windowData.data.canvas || {});
         setBaseVersion(windowData.version || 0);
         serverConfirmedStateRef.current = {text1, text2, text3, image};
       } else {
@@ -65,6 +67,7 @@ const SyncedWindowBase = ({ title }) => {
         setText2("");
         setText3("");
         setImage(null);
+        setCanvas({});
         setBaseVersion(0);
         serverConfirmedStateRef.current = emptyData;
       }
@@ -140,6 +143,7 @@ const SyncedWindowBase = ({ title }) => {
           setText2(windowData.text2 || "");
           setText3(windowData.text3 || "");
           setImage(windowData.image || null);
+          setCanvas(windowData.canvas || {});
         setBaseVersion(newVersion);
         serverConfirmedStateRef.current = {text1, text2, text3, image};
         } else if (newVersion < baseVersion) {
@@ -169,6 +173,7 @@ const SyncedWindowBase = ({ title }) => {
       text2: overrideData.text2 !== undefined ? overrideData.text2 : text2,
       text3: overrideData.text3 !== undefined ? overrideData.text3 : text3,
       image: overrideData.image !== undefined ? overrideData.image : image,
+      canvas: overrideData.canvas !== undefined ? overrideData.canvas : canvas,
     };
     
     // Store pending update
@@ -180,6 +185,7 @@ const SyncedWindowBase = ({ title }) => {
       text2: updateData.text2,
       text3: updateData.text3,
       image: updateData.image,
+      canvas: updateData.canvas,
       componentName: location.pathname.split("/").pop(),
       _id: auth?.user?._id,
       baseVersion: baseVersion,
@@ -197,7 +203,8 @@ const SyncedWindowBase = ({ title }) => {
           setText2(ack.window.data.text2 || "");
           setText3(ack.window.data.text3 || "");
           setImage(ack.window.data.image || null);
-          serverConfirmedStateRef.current = {text1, text2, text3, image};
+          setCanvas(ack.window.data.canvas || {});
+          serverConfirmedStateRef.current = {text1, text2, text3, image, canvas};
         }
         // Clear pending update
         pendingUpdateRef.current = null;
@@ -212,14 +219,16 @@ const SyncedWindowBase = ({ title }) => {
           setText2(ack.data.text2 !== undefined ? ack.data.text2 : serverConfirmedStateRef.current.text2);
           setText3(ack.data.text3 !== undefined ? ack.data.text3 : serverConfirmedStateRef.current.text3);
           setImage(ack.data.image !== undefined ? ack.data.image : serverConfirmedStateRef.current.image);
+          setCanvas(ack.data.canvas !== undefined ? ack.data.canvas : serverConfirmedStateRef.current.canvas);
           // Update server-confirmed state to the conflict data
-          serverConfirmedStateRef.current = {text1, text2, text3, image};
+          serverConfirmedStateRef.current = {text1, text2, text3, image, canvas};
         } else {
           // If no conflict data, rollback to last server-confirmed state
           setText1(serverConfirmedStateRef.current.text1 || "");
           setText2(serverConfirmedStateRef.current.text2 || "");
           setText3(serverConfirmedStateRef.current.text3 || "");
           setImage(serverConfirmedStateRef.current.image || null);
+          setCanvas(serverConfirmedStateRef.current.canvas || {});
         }
         // Update baseVersion to the conflict version
         if (ack.version !== undefined) {
@@ -234,6 +243,7 @@ const SyncedWindowBase = ({ title }) => {
         setText2(serverConfirmedStateRef.current.text2);
         setText3(serverConfirmedStateRef.current.text3);
         setImage(serverConfirmedStateRef.current.image);
+        setCanvas(serverConfirmedStateRef.current.canvas || {});
         pendingUpdateRef.current = null;
       }
     });
@@ -331,6 +341,12 @@ const SyncedWindowBase = ({ title }) => {
     if (socket != null) sendUpdate({ image: imageValue });
   };
 
+  const handleCanvasChange = (value) => {
+    setCanvas(value);
+    console.log("handleCanvasChange called with value: ", value);
+    if (socket != null) debouncedSendUpdate({ canvas: value });
+  };
+
   const applyCompleteChangesFromHistory = (data) => {
     const { text1, text2, text3, image } = data;
     setText1(text1);
@@ -393,7 +409,7 @@ const SyncedWindowBase = ({ title }) => {
               <Accordion 
                 key={versionData._id || versionData.version} 
                 versionData={versionData} 
-                versionHistoryPagination={versionHistoryPagination} 
+                versionHistoryPagination={versionHistoryPagination}
                 handleText1Change={applyText1FromHistory}
                 handleText2Change={applyText2FromHistory}
                 handleText3Change={applyText3FromHistory}
@@ -407,7 +423,7 @@ const SyncedWindowBase = ({ title }) => {
         )}
       </div>
       <div className="pixi-board" style={{ width: "100%", height: "100vh", padding:0 }}>
-        <PixiBoard />
+        <PixiBoard handleCanvasChange={handleCanvasChange} canvas={canvas} setCanvas={setCanvas}/>
       </div>
     </div>
   );

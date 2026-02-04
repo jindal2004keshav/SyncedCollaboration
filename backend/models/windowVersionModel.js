@@ -8,6 +8,10 @@ const windowVersionSchema = new mongoose.Schema({
       text2: String,
       text3: String,
       image: String,
+      canvas: {
+        type: Object,
+        default: {},
+      },
     },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   }, { timestamps: true });
