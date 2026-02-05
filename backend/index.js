@@ -14,7 +14,7 @@ const app = express();
 
 const cors = require("cors");
 app.use(cors({
-    origin: process.env.FRONTEND_URL || "http://localhost:5173",
+    origin: process.env.FRONTEND_URL || "http://10.24.124.219:5173",
     credentials: true
 }));
 
@@ -43,7 +43,7 @@ const server = http.createServer(app);
 
 const io = new Server(server, {
     cors: {
-        origin: process.env.FRONTEND_URL || "http://localhost:5173",
+        origin: process.env.FRONTEND_URL || "http://10.24.124.219:5173",
         credentials: true
     },
     maxHttpBufferSize: 1e8,
@@ -135,6 +135,11 @@ io.on('connection', (socket) => {
         }
         // socket.to(componentName.path).emit("message", {isSyncData: true});
     })
+
+    socket.on("selectionChange", (data) => {
+        console.log("Selection change received: ", data);
+        io.to(clientToRoom.get(socket.id)).emit("selectionChange", data);
+    })
 });
 
 // server.listen(process.env.SOCKET_PORT || 8080, () => console.log("Server started on port 8080"));
@@ -142,7 +147,9 @@ io.on('connection', (socket) => {
 async function start() {
   try {
       await connectMongoDB(process.env.MONGODB_URI);
-      server.listen(process.env.SOCKET_PORT || 8080, () => console.log("Listening", process.env.SOCKET_PORT || 8080));
+      server.listen(process.env.SOCKET_PORT || 8080, "0.0.0.0", () =>
+        console.log("Listening on", process.env.SOCKET_PORT || 8080)
+      );      
   } catch (err) {
     console.error("Mongo connection failed:", err);
     process.exit(1);

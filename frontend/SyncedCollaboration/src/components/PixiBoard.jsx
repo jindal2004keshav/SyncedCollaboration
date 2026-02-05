@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { Assets, Sprite, Application, Graphics } from "pixi.js";
+import { Assets, Sprite, Application, Graphics, Text } from "pixi.js";
 import { api } from "../api/axios";
+import { useSocket } from "../context/SocketProvider";
+import { useAuth } from "../context/AuthProvider";
 import "./PixiBoard.css";
 
 export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
   const containerRef = useRef(null);
   const appRef = useRef(null);
-
+  const { socket, sendSelectionChange } = useSocket();
+  const { auth } = useAuth();
   const selectedSpriteRef = useRef(null);
 
   const selectionBoxRef = useRef(null);
@@ -15,18 +18,331 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
   const handlesRef = useRef({});
   const crophandlesRef = useRef({});
 
+  // Remote presence overlays (other users' selections)
+  // userId -> { box: Graphics, label: Text }
+  const remoteSelectionsRef = useRef(new Map());
+  const remoteSelectionColorsRef = useRef(new Map()); // userId -> color
+
   const [selectedIsGraphic, setSelectedIsGraphic] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [imageUrl, setImageUrl] = useState(null);
 
+  // When not null, we are broadcasting presence; throttle frequent updates
+  const lastPresenceEmitRef = useRef(0);
+  const PRESENCE_THROTTLE_MS = 50;
+
+  // Keep current user ID in a ref so handlers always have the latest value
+  const currentUserIdRef = useRef(auth?.user?._id);
+  useEffect(() => {
+    currentUserIdRef.current = auth?.user?._id;
+  }, [auth?.user?._id]);
+
+  // IMPORTANT: Pixi event handlers are registered once and may capture stale values.
+  // Keep the latest socket + sender in refs so those handlers always use current state.
+  const socketRef = useRef(socket);
+  const sendSelectionChangeRef = useRef(sendSelectionChange);
+  useEffect(() => {
+    socketRef.current = socket;
+  }, [socket]);
+  useEffect(() => {
+    sendSelectionChangeRef.current = sendSelectionChange;
+  }, [sendSelectionChange]);
+
+  // Helper to assign a stable color per remote user
+  const getRemoteUserColor = (userId) => {
+    console.log("getRemoteUserColor", userId);
+    if (!userId) return 0x34d399;
+    const map = remoteSelectionColorsRef.current;
+    if (map.has(userId)) return map.get(userId);
+    const palette = [0xa855f7, 0x34d399, 0x60a5fa, 0xfbbf24, 0xf87171];
+    const color = palette[map.size % palette.length];
+    map.set(userId, color);
+    return color;
+  };
+
   // always call the latest handleCanvasChange, even from Pixi event handlers
   const handleCanvasChangeRef = useRef(handleCanvasChange);
+
   useEffect(() => {
     handleCanvasChangeRef.current = handleCanvasChange;
   }, [handleCanvasChange]);
 
   // Prevent emitting canvas changes when applying remote state from server
   const isApplyingRemoteCanvasRef = useRef(false);
+
+  // --- Handle incoming selectionChange events from other users ---
+
+  useEffect(() => {
+    if (!socket) return;
+
+    const handler = (data) => {
+      console.log("PixiBoard: handling selection change", data);
+      if (!data || !data.userId) return;
+
+      // Ignore our own presence messages (use ref to always get latest user ID)
+      const currentUserId = currentUserIdRef.current;
+      if (currentUserId && data.userId === currentUserId) {
+        console.log("PixiBoard: ignoring own presence message");
+        return;
+      }
+
+      const app = appRef.current;
+      if (!app) return;
+
+      const map = remoteSelectionsRef.current;
+
+      // Clear selection for this user
+      if (!data.hasSelection) {
+        const entry = map.get(data.userId);
+        console.log("PixiBoard: clearing selection for user", data.userId, "entry", entry);
+        if (entry) {
+          entry.box.destroy();
+          entry.label.destroy();
+          map.delete(data.userId);
+        }
+        return;
+      }
+
+      // Create or update remote overlay
+      let entry = map.get(data.userId);
+      const color = getRemoteUserColor(data.userId);
+      const x = data.x ?? 0;
+      const y = data.y ?? 0;
+      const rot = data.rotation ?? 0;
+      const scaleX = typeof data.scaleX === "number" ? data.scaleX : 1;
+      const scaleY = typeof data.scaleY === "number" ? data.scaleY : 1;
+      const cropBounds = data.cropBounds || null;
+      const baseWidth = typeof data.baseWidth === "number" ? data.baseWidth : null;
+      const baseHeight = typeof data.baseHeight === "number" ? data.baseHeight : null;
+
+      // Derive box dimensions/offsets from canonical data so it matches transforms exactly
+      let w = 0, h = 0, cxOff = 0, cyOff = 0;
+      if (cropBounds) {
+        w = (cropBounds.right - cropBounds.left) * scaleX;
+        h = (cropBounds.bottom - cropBounds.top) * scaleY;
+        cxOff = ((cropBounds.left + cropBounds.right) / 2) * scaleX;
+        cyOff = ((cropBounds.top + cropBounds.bottom) / 2) * scaleY;
+      } else if (baseWidth != null && baseHeight != null) {
+        w = baseWidth * scaleX;
+        h = baseHeight * scaleY;
+        cxOff = 0;
+        cyOff = 0;
+      } else {
+        // Fallback to legacy payload fields if needed
+        w = data.width || 0;
+        h = data.height || 0;
+        cxOff = data.cxOff || 0;
+        cyOff = data.cyOff || 0;
+      }
+
+      if (!entry) {
+        const box = new Graphics();
+        box.eventMode = "none";
+        box.alpha = 2;
+
+        const label = new Text({
+          text: data.userId.slice(0, 6),
+          style: {
+            fill: color,
+            fontSize: 12,
+          },
+        });
+        label.eventMode = "none";
+        // If supported, anchor bottom-left so "above corner" is natural
+        if (label.anchor?.set) label.anchor.set(0, 1);
+
+        app.stage.addChild(box);
+        app.stage.addChild(label);
+        entry = { box, label };
+        map.set(data.userId, entry);
+      }
+
+      const { box, label } = entry;
+      // Keep presence overlays above all other objects
+      box.zIndex = 9000;
+      label.zIndex = 9001;
+
+      box.clear();
+      box.position.set(x, y);
+      box.rotation = rot;
+      box.rect(cxOff - w / 2, cyOff - h / 2, w, h);
+      // Make it thicker & clearly visible
+      box.stroke({ width: 3, color, alpha: 1 });
+      box.visible = true;
+
+      // Position label above the *screen-space* top-left corner of the rotated box
+      label.text = data.userId.slice(0, 6);
+      label.style.fill = color;
+
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      const localCorners = [
+        { x: cxOff - w / 2, y: cyOff - h / 2 }, // tl (local)
+        { x: cxOff + w / 2, y: cyOff - h / 2 }, // tr
+        { x: cxOff + w / 2, y: cyOff + h / 2 }, // br
+        { x: cxOff - w / 2, y: cyOff + h / 2 }, // bl
+      ];
+      const worldCorners = localCorners.map((p) => ({
+        x: x + p.x * cos - p.y * sin,
+        y: y + p.x * sin + p.y * cos,
+      }));
+      // "Top-left" in screen coords: smallest y, then smallest x
+      const topLeft = worldCorners.reduce((best, p) => {
+        if (!best) return p;
+        if (p.y < best.y - 0.0001) return p;
+        if (Math.abs(p.y - best.y) <= 0.0001 && p.x < best.x) return p;
+        return best;
+      }, null);
+
+      const LABEL_PAD_X = 0;
+      const LABEL_PAD_Y = 6;
+      label.position.set(topLeft.x + LABEL_PAD_X, topLeft.y - LABEL_PAD_Y);
+      label.visible = true;
+
+      // Also move the actual sprite/graphic so remote users see the live motion
+      if (data.objectId) {
+        let target = null;
+        for (const child of app.stage.children) {
+          if (
+            (child instanceof Sprite || child instanceof Graphics) &&
+            child._id === data.objectId
+          ) {
+            target = child;
+            break;
+          }
+        }
+        if (target) {
+          if (typeof x === "number") target.x = x;
+          if (typeof y === "number") target.y = y;
+          if (typeof data.rotation === "number") target.rotation = data.rotation;
+          if (typeof data.scaleX === "number" && typeof data.scaleY === "number") {
+            target.scale.set(data.scaleX, data.scaleY);
+          }
+
+          if (data.cropBounds) {
+            target.__cropBounds = data.cropBounds;
+            applyCrop(target, data.cropBounds);
+          } else if (target.__cropMask || target.__cropBounds) {
+            // Clear crop if the sender has no crop bounds
+            if (target.__cropMask) {
+              target.__cropMask.destroy();
+              target.__cropMask = null;
+            }
+            if (target.mask) target.mask = null;
+            target.__cropBounds = null;
+          }
+
+          // Keep crop mask transform in sync while the object is moved/rotated/scaled by presence
+          if (target.__cropMask) {
+            target.__cropMask.position.set(target.x, target.y);
+            target.__cropMask.rotation = target.rotation;
+            target.__cropMask.scale.set(target.scale?.x || 1, target.scale?.y || 1);
+          }
+        }
+      }
+    };
+
+    socket.on("selectionChange", handler);
+
+    return () => {
+      socket.off("selectionChange", handler);
+      // Clean up all remote overlays on unmount / socket change
+      const app = appRef.current;
+      if (app) {
+        remoteSelectionsRef.current.forEach(({ box, label }) => {
+          box.destroy();
+          label.destroy();
+        });
+      }
+      remoteSelectionsRef.current.clear();
+      remoteSelectionColorsRef.current.clear();
+    };
+  }, [socket, auth?.user?._id]);
+
+  // --- Presence helpers (broadcast our current selection/transform) ---
+  const buildSelectionPayload = (mode = "idle") => {
+    const sprite = selectedSpriteRef.current;
+    const currentUserId = currentUserIdRef.current;
+    if (!sprite || !currentUserId) {
+      return {
+        userId: currentUserId || null,
+        hasSelection: false,
+      };
+    }
+
+    // Reuse sizing logic similar to updateTransformer
+    const scaleX = sprite.scale?.x || 1;
+    const scaleY = sprite.scale?.y || 1;
+    const cropBounds = sprite.__cropBounds || null;
+    const baseWidth =
+      sprite.__baseWidth ?? sprite.texture?.width ?? sprite.width / (scaleX || 1) ?? null;
+    const baseHeight =
+      sprite.__baseHeight ?? sprite.texture?.height ?? sprite.height / (scaleY || 1) ?? null;
+
+    let w, h, cxOff, cyOff;
+    if (cropBounds) {
+      w = (cropBounds.right - cropBounds.left) * scaleX;
+      h = (cropBounds.bottom - cropBounds.top) * scaleY;
+      cxOff = ((cropBounds.left + cropBounds.right) / 2) * scaleX;
+      cyOff = ((cropBounds.top + cropBounds.bottom) / 2) * scaleY;
+    } else {
+      // Prefer base size * scale to avoid any masked-bounds quirks
+      w = (baseWidth ?? sprite.width) * scaleX;
+      h = (baseHeight ?? sprite.height) * scaleY;
+      cxOff = 0;
+      cyOff = 0;
+    }
+
+    return {
+      userId: currentUserId,
+      hasSelection: true,
+      objectId: sprite._id,
+      x: sprite.x,
+      y: sprite.y,
+      rotation: sprite.rotation,
+      scaleX,
+      scaleY,
+      cropBounds,
+      baseWidth,
+      baseHeight,
+      width: w,
+      height: h,
+      cxOff,
+      cyOff,
+      mode,
+      isGraphic: sprite instanceof Graphics,
+    };
+  };
+
+  const sendSelectionPresence = (mode = "idle", { throttle = true } = {}) => {
+    const currentUserId = currentUserIdRef.current;
+    const s = socketRef.current;
+    const send = sendSelectionChangeRef.current;
+    if (!s || !send || !currentUserId) return;
+
+    const now = performance.now();
+    if (throttle && now - lastPresenceEmitRef.current < PRESENCE_THROTTLE_MS) {
+      return;
+    }
+    lastPresenceEmitRef.current = now;
+
+    const payload = buildSelectionPayload(mode);
+    // If no selection, send clear
+    if (!payload.hasSelection) {
+      send({ userId: currentUserId, hasSelection: false });
+      return;
+    }
+    send(payload);
+  };
+
+  const clearOwnSelectionPresence = () => {
+    const currentUserId = currentUserIdRef.current;
+    const s = socketRef.current;
+    const send = sendSelectionChangeRef.current;
+    console.log("PixiBoard: clearing own selection presence", currentUserId, { hasSocket: !!s });
+    if (!s || !send || !currentUserId) return;
+    send({ userId: currentUserId, hasSelection: false });
+  };
 
   // Helpers for transform math across Sprite + Graphics
   const getBaseSize = (obj) => {
@@ -144,6 +460,9 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
 
     const cropHandles = crophandlesRef.current;
     if (cropHandles) Object.values(cropHandles).forEach((h) => (h.visible = false));
+
+    // Broadcast that we no longer have a selection
+    clearOwnSelectionPresence();
   };
 
   const selectSprite = (sprite) => {
@@ -151,6 +470,8 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
     setSelectedId(sprite._id);
     setSelectedIsGraphic(sprite instanceof Graphics);
     updateSelectionBox();
+    // Broadcast initial selection (no throttle so first one is immediate)
+    sendSelectionPresence("select", { throttle: false });
   };
 
   const deleteSelected = () => {
@@ -193,6 +514,14 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
     // Create a mask rectangle in local space (unscaled)
     // Masks work in the object's coordinate space, so they scale automatically
     const mask = new Graphics();
+    // Mark so we can ignore it in serialization and cleanup
+    mask.__isCropMask = true;
+    // Never intercept pointer events / hit-testing
+    mask.eventMode = "none";
+    // Render invisibly (still usable as a mask)
+    mask.alpha = 0;
+    // Keep behind everything else
+    mask.zIndex = -10000;
     mask.rect(cropBounds.left, cropBounds.top, cropWidth, cropHeight);
     mask.fill(0xffffff);
     
@@ -211,7 +540,9 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
     
     // Store crop bounds for later use
     obj.__cropBounds = cropBounds;
-    emitCanvasChange();
+    // IMPORTANT: do not emit canvas changes here.
+    // Cropping is interactive and `pointerup` already emits once at the end.
+    // Emitting on every crop-move can cause re-apply loops that interrupt cropping.
   };
 
   // Transformer (rectangle + handles)
@@ -366,6 +697,8 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
       // stage events
       app.stage.eventMode = "static";
       app.stage.hitArea = app.screen;
+      // Allow zIndex ordering so presence labels stay on top
+      app.stage.sortableChildren = true;
 
       // selection box
       const selectionBox = new Graphics();
@@ -498,18 +831,34 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
         const sprite = selectedSpriteRef.current;
         if (!sprite) return;
 
-        const b = sprite.getBounds();
-        const cx = b.x + b.width / 2;
-        const cy = b.y + b.height / 2;
-
-        const startAngle = Math.atan2(e.global.y - cy, e.global.x - cx);
+        // Rotate around the true visual center:
+        // - if cropped, use the crop center in local space
+        // - otherwise use (0,0) which is center for our Sprites (anchor 0.5) and Graphics (drawn centered)
+        const base = getBaseSize(sprite);
+        const crop = sprite.__cropBounds || {
+          left: -base.w / 2,
+          right: base.w / 2,
+          top: -base.h / 2,
+          bottom: base.h / 2,
+        };
+        const fixedLocal = {
+          x: (crop.left + crop.right) / 2,
+          y: (crop.top + crop.bottom) / 2,
+        };
+        const fixedWorld = sprite.toGlobal(fixedLocal);
+        const startAngle = Math.atan2(
+          e.global.y - fixedWorld.y,
+          e.global.x - fixedWorld.x
+        );
 
         t.mode = "rotate";
         t.start = {
-          cx,
-          cy,
+          fixedWorld,
+          fixedLocal,
           startAngle,
           rotation: sprite.rotation,
+          scaleX: sprite.scale?.x || 1,
+          scaleY: sprite.scale?.y || 1,
         };
       };
 
@@ -552,10 +901,27 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
 
         // rotate
         if (t.mode === "rotate" && sprite) {
-          const angle = Math.atan2(e.global.y - t.start.cy, e.global.x - t.start.cx);
-          sprite.rotation = t.start.rotation + (angle - t.start.startAngle);
+          const fw = t.start.fixedWorld;
+          const fl = t.start.fixedLocal;
+          const angle = Math.atan2(e.global.y - fw.y, e.global.x - fw.x);
+          const newRot = t.start.rotation + (angle - t.start.startAngle);
+
+          // Keep the rotation pivot pinned at fixedWorld (so it rotates around center)
+          const sx = t.start.scaleX ?? sprite.scale?.x ?? 1;
+          const sy = t.start.scaleY ?? sprite.scale?.y ?? 1;
+          const cos = Math.cos(newRot);
+          const sin = Math.sin(newRot);
+          const scaledLocalX = fl.x * sx;
+          const scaledLocalY = fl.y * sy;
+          const rotatedX = scaledLocalX * cos - scaledLocalY * sin;
+          const rotatedY = scaledLocalX * sin + scaledLocalY * cos;
+
+          sprite.rotation = newRot;
+          sprite.x = fw.x - rotatedX;
+          sprite.y = fw.y - rotatedY;
           // We only emit on pointerup to keep network traffic low,
-          // so no handleCanvasChange() here.
+          // so no canvas emit here, but we DO broadcast presence.
+          sendSelectionPresence("rotate");
           return;
         }
 
@@ -601,6 +967,8 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
           sprite.scale.set(newScale, newScale);
           sprite.x = newX;
           sprite.y = newY;
+          // Live presence for resize
+          sendSelectionPresence("resize");
           return;
         }
 
@@ -666,7 +1034,8 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
           
           // Apply crop using mask
           applyCrop(sprite, crop);
-          
+          // Live presence for crop
+          sendSelectionPresence("crop");
           return;
         }
 
@@ -683,6 +1052,8 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
             drag.moved = true;
           }
         }
+          // Live presence for drag
+          sendSelectionPresence("drag");
         }
       });
 
@@ -703,6 +1074,8 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
         endTransforms();
         if (hadInteraction) {
           emitCanvasChange();
+          // Final presence update at end of interaction
+          sendSelectionPresence("idle", { throttle: false });
         }
       });
       app.stage.on("pointerupoutside", () => {
@@ -712,6 +1085,7 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
         endTransforms();
         if (hadInteraction) {
           emitCanvasChange();
+          sendSelectionPresence("idle", { throttle: false });
         }
       });
 
@@ -1220,7 +1594,7 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
               applyCrop(g, obj.cropBounds);
             }
           } else {
-            console.warn("PixiBoard: unknown object type or missing required fields", obj);
+            // console.warn("PixiBoard: unknown object type or missing required fields", obj);
           }
         }
 

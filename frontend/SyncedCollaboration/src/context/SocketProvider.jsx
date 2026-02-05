@@ -9,11 +9,21 @@ export const useSocket = () => useContext(SocketContext);
 export const SocketProvider = ({children}) => {
   const [socket, setSocket] = useState(null);
   const {auth} = useAuth();
+
+  const sendSelectionChange = (message) => {
+    if(socket && socket.connected) {
+      socket.emit("selectionChange", message);
+    } else {
+      console.warn("SocketProvider: Cannot send selectionChange - socket not connected", { socket: !!socket, connected: socket?.connected });
+    }
+  }
+
   useEffect(() => {
 
     if(!auth.user) return;
+    const baseURL = import.meta.env.VITE_BASE_URL;
 
-    const s = io("http://localhost:8080", {
+    const s = io(baseURL, {
     });
 
     setSocket(s);
@@ -33,7 +43,7 @@ export const SocketProvider = ({children}) => {
   }, [auth.user]);
 
   return (
-    <SocketContext.Provider value={{socket}}> 
+    <SocketContext.Provider value={{socket, sendSelectionChange}}> 
       {children}
     </SocketContext.Provider>
   )
