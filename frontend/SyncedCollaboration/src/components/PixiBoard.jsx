@@ -5,21 +5,24 @@ import { useSocket } from "../context/SocketProvider";
 import { useAuth } from "../context/AuthProvider";
 import "./PixiBoard.css";
 
-export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
+export default function PixiBoard({handleCanvasChange, canvas}) {
   const containerRef = useRef(null);
   const appRef = useRef(null);
   const { socket, sendSelectionChange } = useSocket();
   const { auth } = useAuth();
+
+  // Stores the reference to the currently selected sprite
   const selectedSpriteRef = useRef(null);
 
+  // Stores the reference to the selection box
   const selectionBoxRef = useRef(null);
 
+  // Stores the reference to the transformer, resize handles and crop handles
   const transformerRef = useRef(null);
   const handlesRef = useRef({});
   const crophandlesRef = useRef({});
 
-  // Remote presence overlays (other users' selections)
-  // userId -> { box: Graphics, label: Text }
+  // Remote presence map: userId -> { box: Graphics, label: Text }
   const remoteSelectionsRef = useRef(new Map());
   const remoteSelectionColorsRef = useRef(new Map()); // userId -> color
 
@@ -29,7 +32,7 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
 
   // When not null, we are broadcasting presence; throttle frequent updates
   const lastPresenceEmitRef = useRef(0);
-  const PRESENCE_THROTTLE_MS = 50;
+  const PRESENCE_THROTTLE_MS = 100;
 
   // Keep current user ID in a ref so handlers always have the latest value
   const currentUserIdRef = useRef(auth?.user?._id);
@@ -82,7 +85,6 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
       // Ignore our own presence messages (use ref to always get latest user ID)
       const currentUserId = currentUserIdRef.current;
       if (currentUserId && data.userId === currentUserId) {
-        console.log("PixiBoard: ignoring own presence message");
         return;
       }
 
@@ -91,10 +93,9 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
 
       const map = remoteSelectionsRef.current;
 
-      // Clear selection for this user
+      // If data has no selection then we distroy the remote presence overlay stored in map for that user
       if (!data.hasSelection) {
         const entry = map.get(data.userId);
-        console.log("PixiBoard: clearing selection for user", data.userId, "entry", entry);
         if (entry) {
           entry.box.destroy();
           entry.label.destroy();
@@ -103,8 +104,6 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
         return;
       }
 
-      // Create or update remote overlay
-      let entry = map.get(data.userId);
       const color = getRemoteUserColor(data.userId);
       const x = data.x ?? 0;
       const y = data.y ?? 0;
@@ -114,7 +113,7 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
       const cropBounds = data.cropBounds || null;
       const baseWidth = typeof data.baseWidth === "number" ? data.baseWidth : null;
       const baseHeight = typeof data.baseHeight === "number" ? data.baseHeight : null;
-
+      
       // Derive box dimensions/offsets from canonical data so it matches transforms exactly
       let w = 0, h = 0, cxOff = 0, cyOff = 0;
       if (cropBounds) {
@@ -134,7 +133,10 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
         cxOff = data.cxOff || 0;
         cyOff = data.cyOff || 0;
       }
-
+      
+      // Create or update remote overlay
+      let entry = map.get(data.userId);
+      // If no entry is found for the user, we create a new one
       if (!entry) {
         const box = new Graphics();
         box.eventMode = "none";
@@ -153,12 +155,17 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
 
         app.stage.addChild(box);
         app.stage.addChild(label);
-        entry = { box, label };
+        entry = { box, label, objectId: null, mode: null };
         map.set(data.userId, entry);
       }
 
+      // Track what object this user is selecting so we can clear it
+      // if that object is deleted by an authoritative canvas update.
+      entry.objectId = data.objectId || null;
+      entry.mode = data.mode || null;
+
       const { box, label } = entry;
-      // Keep presence overlays above all other objects
+      // Keep presence overlays above all other objects by making them the highest z-index
       box.zIndex = 9000;
       label.zIndex = 9001;
 
@@ -540,9 +547,6 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
     
     // Store crop bounds for later use
     obj.__cropBounds = cropBounds;
-    // IMPORTANT: do not emit canvas changes here.
-    // Cropping is interactive and `pointerup` already emits once at the end.
-    // Emitting on every crop-move can cause re-apply loops that interrupt cropping.
   };
 
   // Transformer (rectangle + handles)
@@ -1364,37 +1368,80 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
       return;
     }
 
-    // Handle empty canvas - canvas might be {} or { objects: [] }
-    if (!canvas) {
-      // Clear all objects except overlays
+    const destroyDisplayObject = (obj) => {
+      if (!obj) return;
+      // Clean up crop mask if it exists
+      if (obj.__cropMask) {
+        obj.__cropMask.destroy();
+        obj.__cropMask = null;
+      }
+      if (obj.mask === obj.__cropMask) {
+        obj.mask = null;
+      }
+      obj.destroy();
+    };
+
+    const clearRemotePresenceForObjectId = (deletedId) => {
+      if (!deletedId) return;
+      const map = remoteSelectionsRef.current;
+      if (!map) return;
+      for (const [userId, entry] of map.entries()) {
+        if (entry?.objectId === deletedId) {
+          entry.box?.destroy();
+          entry.label?.destroy();
+          map.delete(userId);
+        }
+      }
+    };
+
+    const getStageObjectMap = () => {
       const selection = selectionBoxRef.current;
       const transformer = transformerRef.current;
       const handles = handlesRef.current;
       const cropHandles = crophandlesRef.current;
+
       const ignore = new Set();
       if (selection) ignore.add(selection);
       if (transformer) ignore.add(transformer);
       Object.values(handles || {}).forEach((h) => ignore.add(h));
       Object.values(cropHandles || {}).forEach((h) => ignore.add(h));
-      
-      for (const child of [...app.stage.children]) {
+
+      // Also ignore remote presence overlays (they are ephemeral)
+      remoteSelectionsRef.current?.forEach(({ box, label }) => {
+        if (box) ignore.add(box);
+        if (label) ignore.add(label);
+      });
+
+      const map = new Map(); // id -> displayObject
+      for (const child of app.stage.children) {
         if (ignore.has(child)) continue;
-        if (child.__isCropMask) {
-          child.destroy();
-          continue;
-        }
+        if (child?.__isCropMask) continue;
         if (child instanceof Sprite || child instanceof Graphics) {
-          if (child.__cropMask) {
-            child.__cropMask.destroy();
-            child.__cropMask = null;
-          }
-          if (child.mask === child.__cropMask) {
-            child.mask = null;
-          }
-          child.destroy();
+          if (child._id) map.set(child._id, child);
         }
       }
-      clearSelection();
+      return map;
+    };
+
+    // Handle empty canvas - canvas might be {} or { objects: [] }
+    if (!canvas) {
+      // Clear all authoritative objects (sprites/graphics) but keep overlays/handles.
+      // Presence overlays should be cleared too since there are no objects left.
+      const stageMap = getStageObjectMap();
+      for (const [id, obj] of stageMap.entries()) {
+        destroyDisplayObject(obj);
+        clearRemotePresenceForObjectId(id);
+      }
+
+      // Clear all remaining remote overlays (if any)
+      remoteSelectionsRef.current?.forEach(({ box, label }) => {
+        box?.destroy();
+        label?.destroy();
+      });
+      remoteSelectionsRef.current?.clear();
+      remoteSelectionColorsRef.current?.clear();
+
+      clearSelection({ broadcastPresence: false });
       return;
     }
 
@@ -1444,167 +1491,220 @@ export default function PixiBoard({handleCanvasChange, canvas, setCanvas}) {
       try {
         isApplyingRemoteCanvasRef.current = true;
 
-        const selection = selectionBoxRef.current;
-        const transformer = transformerRef.current;
-        const handles = handlesRef.current;
-        const cropHandles = crophandlesRef.current;
+        const prevSelectedId = selectedSpriteRef.current?._id || null;
+        const stageMap = getStageObjectMap(); // existing authoritative objects by id
+        const desiredIds = new Set(canvasObjects.map((o) => o?.id).filter(Boolean));
+        const changedIds = new Set();
 
-        // Build ignore set for overlays (selection, transformer, handles)
-        const ignore = new Set();
-        if (selection) ignore.add(selection);
-        if (transformer) ignore.add(transformer);
-        Object.values(handles || {}).forEach((h) => ignore.add(h));
-        Object.values(cropHandles || {}).forEach((h) => ignore.add(h));
-
-        // Remove existing sprites/graphics and crop masks
-        for (const child of [...app.stage.children]) {
-          if (ignore.has(child)) continue;
-          if (child.__isCropMask) {
-            child.destroy();
-            continue;
-          }
-          if (child instanceof Sprite || child instanceof Graphics) {
-            // Clean up crop mask if it exists
-            if (child.__cropMask) {
-              child.__cropMask.destroy();
-              child.__cropMask = null;
-            }
-            if (child.mask === child.__cropMask) {
-              child.mask = null;
-            }
-            child.destroy();
+        // Remove objects that no longer exist
+        for (const [id, obj] of stageMap.entries()) {
+          if (!desiredIds.has(id)) {
+            destroyDisplayObject(obj);
+            clearRemotePresenceForObjectId(id);
+            changedIds.add(id);
           }
         }
 
-        // Clear selection since we're rebuilding everything
-        clearSelection();
+        let reselectTarget = null;
 
-        console.log(`PixiBoard: creating ${canvasObjects.length} objects`);
+        const wirePointerDownForObject = (displayObj) => {
+          displayObj.on("pointerdown", (e) => {
+            e.stopPropagation();
+            selectSprite(displayObj);
+            const t = transformRef.current;
+            if (t.mode) return;
+            const drag = dragStateRef.current;
+            drag.dragging = true;
+            drag.target = displayObj;
+            drag.offsetX = e.global.x - displayObj.x;
+            drag.offsetY = e.global.y - displayObj.y;
+            drag.startX = e.global.x;
+            drag.startY = e.global.y;
+            drag.moved = false;
+          });
+        };
 
-        // Re-create objects from canvas JSON
+        const applyCropState = (displayObj, cropBounds) => {
+          if (cropBounds) {
+            displayObj.__cropBounds = cropBounds;
+            applyCrop(displayObj, cropBounds);
+          } else if (displayObj.__cropMask || displayObj.__cropBounds) {
+            if (displayObj.__cropMask) {
+              displayObj.__cropMask.destroy();
+              displayObj.__cropMask = null;
+            }
+            if (displayObj.mask) displayObj.mask = null;
+            displayObj.__cropBounds = null;
+          }
+          if (displayObj.__cropMask) {
+            displayObj.__cropMask.position.set(displayObj.x, displayObj.y);
+            displayObj.__cropMask.rotation = displayObj.rotation;
+            displayObj.__cropMask.scale.set(displayObj.scale?.x || 1, displayObj.scale?.y || 1);
+          }
+        };
+
+        const redrawGraphicIfNeeded = (g, shapeType, baseWidth, baseHeight, fillColor) => {
+          const sizeW = baseWidth || 160;
+          const sizeH = baseHeight || 160;
+          const size = Math.min(sizeW, sizeH);
+          const nextFill = fillColor != null ? fillColor : 0x60a5fa;
+
+          const needsRedraw =
+            g.__shapeType !== shapeType ||
+            g.__baseWidth !== sizeW ||
+            g.__baseHeight !== sizeH ||
+            (g.__fillColor ?? null) !== (fillColor ?? null);
+
+          if (!needsRedraw) return false;
+
+          g.clear();
+          if (shapeType === "rect") {
+            g.rect(-size / 2, -size / 2, size, size);
+          } else if (shapeType === "circle") {
+            g.circle(0, 0, size / 2);
+          } else if (shapeType === "triangle") {
+            const half = size / 2;
+            g.poly([0, -half, half, half, -half, half]);
+          }
+          g.fill(nextFill);
+          g.__baseWidth = sizeW;
+          g.__baseHeight = sizeH;
+          g.__shapeType = shapeType;
+          g.__fillColor = fillColor || null;
+          g.__strokeWidth = 0;
+          g.__strokeColor = 0x000000;
+          return true;
+        };
+
+        // Upsert desired objects
         for (const obj of canvasObjects) {
           if (!obj) {
             console.warn("PixiBoard: skipping null/undefined object");
             continue;
           }
 
+          const id = obj.id;
+          const existing = id ? stageMap.get(id) : null;
+
           if (obj.type === "sprite" && obj.src) {
-            try {
-              console.log(`PixiBoard: loading sprite from ${obj.src}`);
-              const texture = await Assets.load(obj.src);
-              const sprite = new Sprite(texture);
-              
-              sprite._id = obj.id || crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-              sprite.eventMode = "static";
-              sprite.cursor = "pointer";
-              sprite.anchor.set(0.5);
-              sprite.x = obj.x ?? 0;
-              sprite.y = obj.y ?? 0;
-              sprite.rotation = obj.rotation ?? 0;
-              sprite.scale.set(obj.scaleX ?? 1, obj.scaleY ?? 1);
-              sprite.__baseWidth = obj.baseWidth || texture.width;
-              sprite.__baseHeight = obj.baseHeight || texture.height;
-              sprite.__src = obj.src;
+            // Create or update sprite
+            const needsRecreate =
+              !existing ||
+              !(existing instanceof Sprite) ||
+              (existing instanceof Sprite && existing.__src && existing.__src !== obj.src);
 
-              // Wire up pointerdown event for selection and dragging
-              sprite.on("pointerdown", (e) => {
-                e.stopPropagation();
-                selectSprite(sprite);
-                const t = transformRef.current;
-                if (t.mode) return;
-                const drag = dragStateRef.current;
-                drag.dragging = true;
-                drag.target = sprite;
-                drag.offsetX = e.global.x - sprite.x;
-                drag.offsetY = e.global.y - sprite.y;
-                drag.startX = e.global.x;
-                drag.startY = e.global.y;
-                drag.moved = false;
-              });
-
-              sprite.visible = true;
-              app.stage.addChild(sprite);
-              console.log(`PixiBoard: added sprite at (${sprite.x}, ${sprite.y}), scale: (${sprite.scale.x}, ${sprite.scale.y}), visible: ${sprite.visible}`);
-
-              // Apply crop if cropBounds exist
-              if (obj.cropBounds) {
-                applyCrop(sprite, obj.cropBounds);
+            let sprite = existing;
+            if (needsRecreate) {
+              if (existing) {
+                destroyDisplayObject(existing);
               }
-            } catch (err) {
-              console.error("Error loading sprite texture for canvas state:", err);
+              try {
+                const texture = await Assets.load(obj.src);
+                sprite = new Sprite(texture);
+                sprite._id = id || crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+                sprite.eventMode = "static";
+                sprite.cursor = "pointer";
+                sprite.anchor.set(0.5);
+                sprite.__src = obj.src;
+                sprite.__baseWidth = obj.baseWidth || texture.width;
+                sprite.__baseHeight = obj.baseHeight || texture.height;
+                wirePointerDownForObject(sprite);
+                sprite.visible = true;
+                app.stage.addChild(sprite);
+                stageMap.set(sprite._id, sprite);
+                changedIds.add(sprite._id);
+              } catch (err) {
+                console.error("Error loading sprite texture for canvas diff apply:", err);
+                continue;
+              }
             }
+
+            // Apply transforms/properties
+            const prev = {
+              x: sprite.x, y: sprite.y, r: sprite.rotation,
+              sx: sprite.scale?.x, sy: sprite.scale?.y,
+              crop: sprite.__cropBounds,
+            };
+            sprite.x = obj.x ?? sprite.x;
+            sprite.y = obj.y ?? sprite.y;
+            sprite.rotation = obj.rotation ?? sprite.rotation;
+            sprite.scale.set(obj.scaleX ?? 1, obj.scaleY ?? 1);
+            sprite.__baseWidth = obj.baseWidth || sprite.__baseWidth || sprite.texture?.width;
+            sprite.__baseHeight = obj.baseHeight || sprite.__baseHeight || sprite.texture?.height;
+            applyCropState(sprite, obj.cropBounds || null);
+
+            const changed =
+              prev.x !== sprite.x ||
+              prev.y !== sprite.y ||
+              prev.r !== sprite.rotation ||
+              prev.sx !== sprite.scale?.x ||
+              prev.sy !== sprite.scale?.y ||
+              JSON.stringify(prev.crop || null) !== JSON.stringify(sprite.__cropBounds || null);
+            if (changed) changedIds.add(sprite._id);
+
+            if (prevSelectedId && sprite._id === prevSelectedId) reselectTarget = sprite;
           } else if (obj.type === "graphic" && obj.shapeType) {
-            const g = new Graphics();
-            g.eventMode = "static";
-            g.cursor = "pointer";
-            
-            const sizeW = obj.baseWidth || 160;
-            const sizeH = obj.baseHeight || 160;
-            const size = Math.min(sizeW, sizeH);
-
-            g.clear();
-            if (obj.shapeType === "rect") {
-              g.rect(-size / 2, -size / 2, size, size);
-            } else if (obj.shapeType === "circle") {
-              g.circle(0, 0, size / 2);
-            } else if (obj.shapeType === "triangle") {
-              const half = size / 2;
-              g.poly([0, -half, half, half, -half, half]);
+            // Create or update graphic
+            const needsRecreate = !existing || !(existing instanceof Graphics);
+            let g = existing;
+            if (needsRecreate) {
+              if (existing) destroyDisplayObject(existing);
+              g = new Graphics();
+              g._id = id || crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+              g.eventMode = "static";
+              g.cursor = "pointer";
+              wirePointerDownForObject(g);
+              g.visible = true;
+              app.stage.addChild(g);
+              stageMap.set(g._id, g);
+              changedIds.add(g._id);
             }
-            
-            // Always fill with a color - use provided color or default
-            const fillColor = obj.fillColor != null ? obj.fillColor : 0x60a5fa;
-            g.fill(fillColor);
-            
-            g.__baseWidth = sizeW;
-            g.__baseHeight = sizeH;
-            g.__shapeType = obj.shapeType;
-            g.__fillColor = obj.fillColor || null;
-            g.__strokeWidth = 0;
-            g.__strokeColor = 0x000000;
 
-            g._id = obj.id || crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-            g.x = obj.x ?? 0;
-            g.y = obj.y ?? 0;
-            g.rotation = obj.rotation ?? 0;
+            const prev = {
+              x: g.x, y: g.y, r: g.rotation,
+              sx: g.scale?.x, sy: g.scale?.y,
+              crop: g.__cropBounds,
+              shape: g.__shapeType, bw: g.__baseWidth, bh: g.__baseHeight, fc: g.__fillColor,
+            };
+
+            const didRedraw = redrawGraphicIfNeeded(g, obj.shapeType, obj.baseWidth, obj.baseHeight, obj.fillColor);
+            g.x = obj.x ?? g.x;
+            g.y = obj.y ?? g.y;
+            g.rotation = obj.rotation ?? g.rotation;
             g.scale.set(obj.scaleX ?? 1, obj.scaleY ?? 1);
+            applyCropState(g, obj.cropBounds || null);
 
-            // Wire up pointerdown event for selection and dragging
-            g.on("pointerdown", (e) => {
-              e.stopPropagation();
-              selectSprite(g);
-              const t = transformRef.current;
-              if (t.mode) return;
-              const drag = dragStateRef.current;
-              drag.dragging = true;
-              drag.target = g;
-              drag.offsetX = e.global.x - g.x;
-              drag.offsetY = e.global.y - g.y;
-              drag.startX = e.global.x;
-              drag.startY = e.global.y;
-              drag.moved = false;
-            });
+            const changed =
+              didRedraw ||
+              prev.x !== g.x ||
+              prev.y !== g.y ||
+              prev.r !== g.rotation ||
+              prev.sx !== g.scale?.x ||
+              prev.sy !== g.scale?.y ||
+              JSON.stringify(prev.crop || null) !== JSON.stringify(g.__cropBounds || null);
+            if (changed) changedIds.add(g._id);
 
-            g.visible = true;
-            app.stage.addChild(g);
-            console.log(`PixiBoard: added graphic ${obj.shapeType} at (${g.x}, ${g.y}), scale: (${g.scale.x}, ${g.scale.y}), visible: ${g.visible}, fillColor: ${g.__fillColor}`);
-
-            // Apply crop if cropBounds exist
-            if (obj.cropBounds) {
-              applyCrop(g, obj.cropBounds);
-            }
-          } else {
-            // console.warn("PixiBoard: unknown object type or missing required fields", obj);
+            if (prevSelectedId && g._id === prevSelectedId) reselectTarget = g;
           }
         }
 
-        // Ensure overlays remain on top
-        if (selectionBoxRef.current) app.stage.addChild(selectionBoxRef.current);
-        if (transformerRef.current) app.stage.addChild(transformerRef.current);
-        Object.values(handlesRef.current || {}).forEach((h) => app.stage.addChild(h));
-        Object.values(crophandlesRef.current || {}).forEach((h) => app.stage.addChild(h));
+        // If selected object still exists, keep selection without broadcasting "clear"
+        if (reselectTarget) {
+          selectSprite(reselectTarget);
+          sendSelectionPresence("idle", { throttle: false });
+        } else if (prevSelectedId) {
+          // Selected object was deleted: clear selection without emitting presence clear here (DB apply)
+          clearSelection({ broadcastPresence: false });
+        }
 
-        console.log(`PixiBoard: finished applying canvas state, stage has ${app.stage.children.length} children`);
+        // If any authoritative deletes happened, remove any remote presence selecting deleted objects
+        // (Already handled via clearRemotePresenceForObjectId during delete)
+
+        console.log("PixiBoard: diff-applied canvas state", {
+          objectsCount: canvasObjects.length,
+          changedIdsCount: changedIds.size,
+          stageChildren: app.stage.children.length,
+        });
       } catch (err) {
         console.error("PixiBoard: error in applyCanvasState:", err);
       } finally {
