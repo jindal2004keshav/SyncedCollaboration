@@ -38,6 +38,7 @@ export function usePixiBoard({ handleCanvasChange, canvas }) {
 
   // Selection hook (owns selectedSpriteRef + selectedId state)
   const sendSelectionPresenceRef = useRef(null);
+  const sendGroupSelectionPresenceRef = useRef(null);
   const clearOwnSelectionPresenceRef = useRef(null);
   const selection = useSelection({
     selectionBoxRef,
@@ -47,15 +48,21 @@ export function usePixiBoard({ handleCanvasChange, canvas }) {
     getBaseSize,
     clearOwnSelectionPresenceRef,
     sendSelectionPresenceRef,
+    sendGroupSelectionPresenceRef,
   });
 
   const selectedSpriteRef = selection.selectedSpriteRef;
   const selectedId = selection.selectedId;
   const selectedIsGraphic = selection.selectedIsGraphic;
+  const selectedIdsRef = selection.selectedIdsRef;
+  const selectedSpritesRef = selection.selectedSpritesRef;
   const updateSelectionBox = selection.updateSelectionBox;
   const updateTransformer = selection.updateTransformer;
   const clearSelection = selection.clearSelection;
   const selectSprite = selection.selectSprite;
+  const toggleSelectSprite = selection.toggleSelectSprite;
+  const pruneSelectionForDeletedId = selection.pruneSelectionForDeletedId;
+  const replaceSelectedObject = selection.replaceSelectedObject;
 
   // Crop helper
   const applyCrop = (obj, cropBounds) => {
@@ -91,7 +98,12 @@ export function usePixiBoard({ handleCanvasChange, canvas }) {
   };
 
   // Presence hook (needs selectedSpriteRef)
-  const { remoteSelectionsRef, sendSelectionPresence, clearOwnSelectionPresence } = usePresence({
+  const {
+    remoteSelectionsRef,
+    sendSelectionPresence,
+    sendGroupSelectionPresence,
+    clearOwnSelectionPresence,
+  } = usePresence({
     socket,
     sendSelectionChange,
     authUserId: auth?.user?._id,
@@ -104,8 +116,9 @@ export function usePixiBoard({ handleCanvasChange, canvas }) {
   // Wire presence functions back into selection hook (avoids circular dependency)
   useEffect(() => {
     sendSelectionPresenceRef.current = sendSelectionPresence;
+    sendGroupSelectionPresenceRef.current = sendGroupSelectionPresence;
     clearOwnSelectionPresenceRef.current = clearOwnSelectionPresence;
-  }, [sendSelectionPresence, clearOwnSelectionPresence]);
+  }, [sendSelectionPresence, sendGroupSelectionPresence, clearOwnSelectionPresence]);
 
   // global drag state
   const dragStateRef = useRef({
@@ -145,13 +158,100 @@ export function usePixiBoard({ handleCanvasChange, canvas }) {
 
   const wirePointerDownForObjectRef = useRef(null);
   useEffect(() => {
+    const getLocalRect = (obj) => {
+      if (obj?.__cropBounds) return obj.__cropBounds;
+      const base = getBaseSize(obj);
+      return { left: -base.w / 2, right: base.w / 2, top: -base.h / 2, bottom: base.h / 2 };
+    };
+
+    const computeGroupOverlayBaseline = (objects) => {
+      let minX = Infinity,
+        minY = Infinity,
+        maxX = -Infinity,
+        maxY = -Infinity;
+
+      for (const obj of objects) {
+        if (!obj) continue;
+        const r = getLocalRect(obj);
+        const corners = [
+          obj.toGlobal({ x: r.left, y: r.top }),
+          obj.toGlobal({ x: r.right, y: r.top }),
+          obj.toGlobal({ x: r.left, y: r.bottom }),
+          obj.toGlobal({ x: r.right, y: r.bottom }),
+        ];
+        for (const p of corners) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+      }
+      if (!Number.isFinite(minX)) return null;
+      return {
+        cornersWorld: [
+          { x: minX, y: minY },
+          { x: maxX, y: minY },
+          { x: maxX, y: maxY },
+          { x: minX, y: maxY },
+        ],
+      };
+    };
+
     wirePointerDownForObjectRef.current = (displayObj) => {
       displayObj.on("pointerdown", (e) => {
         e.stopPropagation();
-        selectSprite(displayObj);
+
+        // Shift+click toggles multi-select membership (no drag start yet).
+        const shiftKey =
+          e?.shiftKey ?? e?.data?.originalEvent?.shiftKey ?? e?.originalEvent?.shiftKey ?? false;
+        if (shiftKey) {
+          toggleSelectSprite(displayObj);
+          return;
+        }
+
         const t = transformRef.current;
         if (t.mode) return;
+
         const drag = dragStateRef.current;
+
+        // GROUP DRAG:
+        // If multiple objects are selected and you click a member of that set,
+        // start a "group drag" by snapshotting all selected objects' start poses.
+        const id = displayObj?._id || null;
+        const selectedIds = selectedIdsRef?.current;
+        const selectedMap = selectedSpritesRef?.current;
+        const isGroup = (selectedIds?.size || 0) > 1 || (selectedMap?.size || 0) > 1;
+        const isMember = id && (selectedIds?.has?.(id) || selectedMap?.has?.(id));
+
+        if (isGroup && isMember) {
+          const objects = selectedMap && selectedMap.size > 0 ? Array.from(selectedMap.values()) : [];
+          drag.groupStart = objects
+            .filter(Boolean)
+            .map((obj) => ({ id: obj._id, obj, x: obj.x, y: obj.y }));
+
+          drag.dragging = true;
+          drag.target = displayObj; // keeps existing move loop condition satisfied
+          drag.offsetX = 0;
+          drag.offsetY = 0;
+          drag.startX = e.global.x;
+          drag.startY = e.global.y;
+          drag.moved = false;
+
+          // Send baseline overlay so remotes don't guess initial group box.
+          sendGroupSelectionPresence?.(
+            "drag",
+            {
+              selection: { kind: "multi", objectIds: drag.groupStart.map((o) => o.id).filter(Boolean) },
+              delta: { kind: "translate", dx: 0, dy: 0 },
+              overlay: computeGroupOverlayBaseline(objects),
+            },
+            { throttle: false }
+          );
+          return;
+        }
+
+        // Normal click (non-group) = single-select + drag.
+        selectSprite(displayObj);
         drag.dragging = true;
         drag.target = displayObj;
         drag.offsetX = e.global.x - displayObj.x;
@@ -161,7 +261,7 @@ export function usePixiBoard({ handleCanvasChange, canvas }) {
         drag.moved = false;
       });
     };
-  }, [selectSprite]);
+  }, [selectSprite, toggleSelectSprite]);
 
   const { emitCanvasChange } = useCanvasSync({
     app,
@@ -174,11 +274,14 @@ export function usePixiBoard({ handleCanvasChange, canvas }) {
     crophandlesRef,
     remoteSelectionsRef,
     selectedSpriteRef,
+    selectedIdsRef,
     selectSprite,
     clearSelection,
     sendSelectionPresence,
     applyCrop,
     wirePointerDownForObjectRef,
+    pruneSelectionForDeletedId,
+    replaceSelectedObject,
   });
 
   // Delete selected graphic
@@ -301,7 +404,10 @@ export function usePixiBoard({ handleCanvasChange, canvas }) {
   // Wire up stage/handle interactions + ticker
   useTransforms({
     app,
+    selectionBoxRef,
     selectedSpriteRef,
+    selectedIdsRef,
+    selectedSpritesRef,
     handlesRef,
     crophandlesRef,
     transformRef,
@@ -312,6 +418,7 @@ export function usePixiBoard({ handleCanvasChange, canvas }) {
     deleteSelected,
     emitCanvasChange,
     sendSelectionPresence,
+    sendGroupSelectionPresence,
     updateSelectionBox,
     updateTransformer,
   });
